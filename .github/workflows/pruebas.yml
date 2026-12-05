@@ -1,0 +1,41 @@
+# Corre las pruebas del servidor (pytest) en cada pull request y en cada cambio a main (issue 12.13).
+# Si alguna prueba falla, el PR se marca en rojo con una ✗ (y se puede exigir en Settings → Branches).
+# Las pruebas NO usan la base de datos de Neon ni secretos reales: no hace falta configurar nada en GitHub.
+name: Pruebas
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# si se sube un commit nuevo al mismo PR, se cancela la corrida anterior
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas-del-servidor:
+    name: Pruebas del servidor
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar las dependencias
+        run: pip install -r requirements-dev.txt
+
+      - name: Correr las pruebas
+        run: python -m pytest

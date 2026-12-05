@@ -61,6 +61,53 @@ La app Android está en el repositorio [crisalida](https://github.com/kyevegz/cr
 Si falta una variable obligatoria, el servidor no arranca y dice cuál es
 (por ejemplo: `Falta la variable JWT_SECRET en el archivo .env`).
 
+## Correr las pruebas
+
+Las pruebas automáticas (carpeta [`tests/`](tests/)) revisan las validaciones de las publicaciones y los retos, la
+idempotencia de los envíos, la seguridad (PIN, tokens, cifrado) y las rutas de `/admin`. **No necesitan la base de
+datos de Neon, un `.env` ni internet**: usan una base de datos falsa en memoria (`tests/bd_falsa.py`) y secretos de mentira
+(`tests/conftest.py`). Por eso se pueden correr sin miedo en cualquier momento.
+
+1. Con el entorno virtual activo, instala también las dependencias de pruebas (una sola vez):
+
+   ```
+   pip install -r requirements-dev.txt
+   ```
+
+2. Corre todas las pruebas desde la carpeta del proyecto:
+
+   ```
+   python -m pytest
+   ```
+
+   Al final debe decir algo como `259 passed` (el número crece cuando se agregan pruebas). Si alguna falla, te muestra cuál y en qué línea.
+
+Algunas variantes útiles:
+
+| Comando | Qué hace |
+|---|---|
+| `python -m pytest tests/test_idempotencia.py` | Corre solo un archivo. |
+| `python -m pytest -k "precio"` | Corre solo las pruebas cuyo nombre contiene «precio». |
+| `python -m pytest -x` | Se detiene en la primera que falle. |
+| `python -m pytest -v` | Muestra una línea por cada prueba. |
+
+| Archivo de pruebas | Qué revisa |
+|---|---|
+| `test_publicaciones.py` | Límites de `PublicacionIn` (título, descripción, precio, zona, dirección) y las reglas de `POST /publicaciones`. |
+| `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
+| `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
+| `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
+| `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
+
+**En GitHub**, el flujo [`.github/workflows/pruebas.yml`](.github/workflows/pruebas.yml) corre `pytest` solo en cada
+pull request y en cada cambio a `main`. Si falla, el PR muestra una ✗ roja con el detalle. Para que no se pueda fusionar
+con pruebas en rojo: *Settings → Branches → regla de `main` → Require status checks to pass → «Pruebas del servidor»*
+(el nombre aparece en la lista después de la primera corrida).
+
+**Si agregas una prueba nueva** que toque la base de datos, usa `BDFalsa` de `tests/bd_falsa.py` (imita las
+transacciones: lo que no se confirma con `commit()` se deshace). Si el endpoint hace una consulta que la base falsa
+no conoce, la prueba falla con «consulta no prevista» y el texto de esa consulta: agrégale un manejador en `Cursor._simular`.
+
 ## Variables del archivo `.env`
 
 ### Base de datos (obligatorias)
@@ -147,6 +194,7 @@ Antes de desplegar hay que correr `sql/migraciones/019_moderacion_publicaciones.
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
+| `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
 
 ## Publicarlo en Render
