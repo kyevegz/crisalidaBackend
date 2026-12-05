@@ -103,8 +103,32 @@ cada entorno**.
 | `GEMINI_API_KEY` | vacío | Llave de Google AI Studio para el radar de talentos. Sin ella el radar usa un banco de preguntas de respaldo. |
 | `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
-| `TARIFA_HORA_BASE` | `75` | Pesos por hora de dedicación que la app usa para sugerir el precio de una publicación (la entrega `GET /marketplace/configuracion`). Debe ser un número mayor a 0 y de hasta 100000; si no lo es, se usa 75 y se deja un aviso en el log. |
+| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...`. Sin ella, o si es más corta, la administración queda apagada (503). Va solo en Render y en el gestor de contraseñas. |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
+
+## Administración (solo el equipo)
+
+Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Todas exigen el encabezado `x-admin-key` con el valor de `ADMIN_API_KEY`: sin él responden 401 y, si la variable no está configurada, 503. Solo se puede revisar lo que está "en revisión" (si ya fue revisado, 409; si no existe, 404). Quien publicó recibe el resultado por correo (si lo tiene verificado) y lo ve en la app.
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /admin/retos/pendientes` | Retos en revisión, con sus reportes. |
+| `POST /admin/retos/{id}/aprobar` | El reto pasa a `abierto` y aparece en el tablero. |
+| `POST /admin/retos/{id}/rechazar` | El reto pasa a `rechazado`. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). |
+| `GET /admin/publicaciones/pendientes` | Productos y servicios en revisión: título, tipo, categoría, precio, fecha, seudónimo de la vendedora, descripción, zona pública y fotos. Nunca la dirección privada ni datos reales de la vendedora. Admite `limite` y `desde`. |
+| `POST /admin/publicaciones/{id}/aprobar` | La publicación pasa a `activo` y aparece en el marketplace. |
+| `POST /admin/publicaciones/{id}/rechazar` | La publicación pasa a `rechazado` y se guarda el motivo. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). La vendedora lo ve en `GET /publicaciones/mias` (campo `motivo_rechazo`). Si la edita, vuelve a revisión. |
+
+Ejemplo:
+
+```bash
+curl -H "x-admin-key: TU_LLAVE" https://crisalidabackend.onrender.com/admin/publicaciones/pendientes
+curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
+     -d '{"motivo": "Las fotos no se ven bien"}' \
+     https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
+```
+
+Antes de desplegar hay que correr `sql/migraciones/019_moderacion_publicaciones.sql` en Neon.
 
 ## Estructura del proyecto
 
@@ -120,8 +144,8 @@ cada entorno**.
 | `progreso.py` | Flores, niveles y mascota. |
 | `bienestar.py` | Registros de bienestar emocional (cifrados). |
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
-| `tarifa.py` | Tarifa base por hora para la sugerencia de precio (`TARIFA_HORA_BASE`). |
 | `retos.py` | Retos y entregas. |
+| `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `sql/` | Scripts de la base de datos. |
 

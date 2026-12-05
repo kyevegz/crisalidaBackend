@@ -131,6 +131,7 @@ def mi_portafolio(usuaria: dict = Depends(usuaria_vendedora)):
                 """SELECT p.id, p.tipo, p.titulo, p.descripcion, p.precio, p.nota_precio, p.estado,
                           p.opcion_entrega, p.modalidad_servicio, p.esquema_cobro, p.tiempo_elaboracion_horas,
                           p.zona_publica, p.punto_entrega_cifrado, p.creada_en, p.costo_insumos, p.horas_dedicacion,
+                          p.motivo_rechazo,
                           c.id AS categoria_id, c.nombre AS categoria,
                           (SELECT count(*) FROM pedidos pe WHERE pe.publicacion_id = p.id AND pe.estado = 'completado') AS vendidos,
                           (SELECT count(*) FROM pedidos pe WHERE pe.publicacion_id = p.id
@@ -149,6 +150,7 @@ def mi_portafolio(usuaria: dict = Depends(usuaria_vendedora)):
         d = formatear({**r, "es_mia": True, "vendedora": None, "vendedora_avatar": None})
         d["pedidos_pendientes"] = int(r["pedidos_pendientes"])
         d["estado"] = r["estado"]
+        d["motivo_rechazo"] = r["motivo_rechazo"] if r["estado"] == "rechazado" else None   # solo se ve mientras esté rechazada
         d["costo_insumos"] = float(r["costo_insumos"]) if r["costo_insumos"] is not None else None
         d["horas_dedicacion"] = float(r["horas_dedicacion"]) if r["horas_dedicacion"] is not None else None
         try:
@@ -162,7 +164,7 @@ def mi_portafolio(usuaria: dict = Depends(usuaria_vendedora)):
 @router.put("/publicaciones/{publicacion_id}")
 def editar(publicacion_id: str, datos: PublicacionIn, usuaria: dict = Depends(usuaria_vendedora)):
     """Edita los detalles de una publicación propia. El tipo (producto/servicio) no se puede cambiar.
-    Si estaba activa y no es modo demo, vuelve a revisión porque el contenido cambió."""
+    Si estaba activa (o rechazada) y no es modo demo, vuelve a revisión porque el contenido cambió."""
     punto = cifrar_texto(datos.punto_entrega) if datos.punto_entrega and datos.punto_entrega.strip() else None
     with obtener_conexion() as conn:
         try:
@@ -180,13 +182,15 @@ def editar(publicacion_id: str, datos: PublicacionIn, usuaria: dict = Depends(us
                 if cat is None:
                     raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Esa categoría no existe")
                 nuevo_estado = actual["estado"]
-                if nuevo_estado == "activo" and not AUTOAPROBAR:
-                    nuevo_estado = "en_revision"
+                if nuevo_estado in ("activo", "rechazado") and not AUTOAPROBAR:
+                    nuevo_estado = "en_revision"   # editar una rechazada la manda de nuevo a revisión
+                elif nuevo_estado == "rechazado":
+                    nuevo_estado = "activo"
                 cur.execute(
                     """UPDATE publicaciones SET categoria_id=%s, titulo=%s, descripcion=%s, precio=%s, nota_precio=%s,
                               opcion_entrega=%s, modalidad_servicio=%s, esquema_cobro=%s, costo_insumos=%s,
                               horas_dedicacion=%s, tiempo_elaboracion_horas=%s, zona_publica=%s,
-                              punto_entrega_cifrado=%s, estado=%s
+                              punto_entrega_cifrado=%s, estado=%s, motivo_rechazo=NULL
                         WHERE id = %s RETURNING id, estado""",
                     (cat["id"], datos.titulo, datos.descripcion or None, datos.precio, datos.nota_precio,
                      datos.opcion_entrega, datos.modalidad_servicio, datos.esquema_cobro, datos.costo_insumos,
