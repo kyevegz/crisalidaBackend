@@ -63,7 +63,7 @@ if MODO_DEMO:                              # atajos para la presentación (apaga
 SEUDONIMO_RE = re.compile(r"^\w{3,30}$")   # letras, números y guion bajo
 # Versión vigente del aviso de privacidad y términos. Al cambiarla (variable AVISO_VERSION), a todas
 # las usuarias se les pide aceptar de nuevo en su siguiente login.
-AVISO_VERSION = os.getenv("AVISO_VERSION", "1")
+AVISO_VERSION = os.getenv("AVISO_VERSION", "2")
 MENSAJE_CREDENCIALES = "Seudónimo o PIN incorrectos"
 
 

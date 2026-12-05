@@ -1,209 +1,113 @@
-# API Crisálida (servidor)
+# Crisálida
+Por Carrillo Castillo Jimena y Vázquez Canchola Maryjose
 
-Servidor de la app **Crisálida**: acompañamiento y emprendimiento para mujeres en situación de
-vulnerabilidad. Está hecho con **FastAPI** (Python) y guarda los datos en **PostgreSQL (Neon)**.
-La app Android está en el repositorio [crisalida](https://github.com/kyevegz/crisalida).
+App móvil (Android) de acompañamiento y emprendimiento para mujeres en situación de vulnerabilidad en zonas rurales de Guanajuato. Combina un **radar de talentos**, **microrretos** remunerados, un **marketplace** de productos y servicios, **bienestar emocional** privado, y una mascota virtual (**Lilu**) que crece con las flores que la usuaria gana. Incluye una **galería de mariposas** como app de camuflaje para proteger su seguridad.
 
-## Qué necesitas
+## Tecnología
+| Parte | Tecnología |
+|---|---|
+| App | Kotlin, Jetpack Compose, Retrofit |
+| Servidor | Python, FastAPI, Pydantic 2, JWT, bcrypt, AES-256-GCM |
+| Base de datos | PostgreSQL en Neon |
+| Hospedaje del servidor | Render |
 
-- Python 3.10 o superior (el proyecto se desarrolló con 3.14).
-- Una base de datos PostgreSQL. Se usa [Neon](https://neon.tech) (plan gratuito).
-- Una llave de [Google AI Studio](https://aistudio.google.com) para el radar de talentos con IA (opcional: sin ella se usa un banco de preguntas de respaldo).
+## Cómo instalar y usar la app
+1. Descarga el archivo **`crisalidaV1.2.0.apk`** desde la [última Release](https://github.com/kyevegz/crisalida/releases/latest) en un celular Android.
+2. Ábrelo y acepta **"Instalar apps de origen desconocido"** si el teléfono lo pide.
+3. Abre **Crisálida** e inicia sesión con las credenciales de prueba.
+4. Necesitas **conexión a internet**: la app consulta un servidor en la nube.
 
-## Cómo levantar el servidor en tu computadora
+> **Importante:** debido a que el servidor está en un plan gratuito de Render, este se "duerme" tras unos minutos sin uso. La primera vez puede tardar **de 30 a 60 segundos** en responder. Si una petición tarda más de 8 segundos, la app muestra arriba «Estamos despertando el servidor, puede tardar hasta 1 minuto» y reintenta sola si Render responde que aún está arrancando; el aviso se quita solo cuando el servidor contesta. Si el inicio de sesión falla, es recomendable que se abra en el navegador la url `https://crisalidabackend.onrender.com/docs`, esperar a que cargue y volver a intentarlo en la app.
 
-1. **Clona el repositorio** y entra a la carpeta:
+## Credenciales de prueba
+| Modo | Seudónimo | PIN |
+|---|---|---|
+| Normal (app completa) | `carmina6` | `231197` |
+| Camuflaje (galería de mariposas) | `carmina6` | `980236` |
 
-   ```
-   git clone https://github.com/kyevegz/crisalidaBackend.git
-   cd crisalidaBackend
-   ```
+También puedes crear una cuenta nueva con **Crear cuenta**: eliges seudónimo, un PIN de 6 dígitos y un PIN de camuflaje, y respondes el radar de talentos (unos minutos).
 
-2. **Crea y activa un entorno virtual** (una carpeta aparte con las librerías del proyecto):
+## Novedades de la versión 1.2.0
+- **Formularios por pasos.** Publicar un reto (3 pasos) y publicar un producto o servicio (4 pasos) ya no son una sola pantalla larga: cada paso avisa con palabras claras lo que falta.
+- **Borradores.** Se pueden guardar varios borradores de retos y de productos (hasta 10 de cada uno); viven cifrados en el teléfono y se abren desde *Perfil → Mis borradores* o desde el apartado de retos.
+- **Sugerencia de precio.** Al publicar, la app calcula un precio sugerido (insumos + horas × tarifa por hora). La tarifa la da el servidor y, sin conexión, se usan $75 por hora. La sugerencia nunca cambia sola lo que escribiste: la vendedora decide con «Usar sugerencia».
+- **Líneas de ayuda** en Inicio y en *Respirar con Lilu*.
+- **Aviso cuando el servidor está despertando** y reintento automático (ver la nota de arriba).
+- **Aplicaciones recientes:** muestran el contenido de la app, salvo en las pantallas sensibles (incluidos el registro y los formularios de datos personales); en Configuración se puede ocultar siempre.
+- **Accesibilidad:** pantallas revisadas para TalkBack, zonas táctiles de 48 dp, texto hasta 200 % y contraste WCAG en modo claro y oscuro (ver [`docs/accesibilidad.md`](docs/accesibilidad.md)).
+- **Voz, vibración y sonidos opcionales:** dictado por voz en descripciones y bienestar, control por voz para moverse por la app, vibración y sonidos propios (se activan en *Configuración → Sonidos y vibración*) y respiración con Lilu con vibración al terminar de inhalar y exhalar.
+- **APK más ligero** (optimización con R8).
+- **Aviso de privacidad versión 2:** incluye el dictado por voz, así que a todas las usuarias se les pide aceptarlo otra vez al entrar.
+- **Servidor:** el equipo puede aprobar o rechazar publicaciones y retos con las rutas `/admin` (rechazar guarda el motivo y se avisa por correo), y ya hay pruebas automáticas del servidor y de la app que corren en cada pull request.
 
-   ```
-   python -m venv .venv
-   ```
+## Seguridad y privacidad
+- Las usuarias se identifican con un **seudónimo** y un **PIN**; no se pide nombre real, correo ni teléfono.
+- **PIN de camuflaje:** abre una galería de mariposas inofensiva y bloquea el acceso a los datos reales.
+- Las compradoras solo ven la **zona pública** del producto. La dirección real se guarda **cifrada** y solo la ve quien publicó.
+- Los textos públicos rechazan teléfonos, correos y ligas.
+- Las reflexiones y la bitácora se guardan **cifradas (AES-256-GCM) en el servidor**. La llave vive en el servidor.
+- Los **borradores** de retos y productos se guardan **cifrados** (AES-256-GCM, llave del Keystore) solo en el teléfono, sin fotos ni la dirección privada, y se borran al cerrar sesión o con la salida de emergencia.
+- En la vista de **aplicaciones recientes** se ve el contenido de la app, salvo en las pantallas sensibles (bienestar, bitácora, perfil, configuración, registro, formularios de correo y datos, y códigos de recuperación), donde la miniatura sale en blanco. En Configuración → Seguridad, «Ocultar la app en recientes» la deja en blanco en todas las pantallas. El bloqueo de capturas de pantalla en pantallas sensibles es aparte y se puede apagar. En modo camuflaje no se oculta nada.
 
-   Para activarlo:
-   - Windows (PowerShell): `.venv\Scripts\Activate.ps1`
-   - Windows (CMD): `.venv\Scripts\activate.bat`
-   - macOS / Linux: `source .venv/bin/activate`
+## Limitaciones de la versión 1.2.0
+- El **proceso formal de compra** (pago en custodia y confirmación de entrega) aún no está disponible: "Comprar" muestra un aviso.
+- **Administradores:** aprobar o rechazar publicaciones y retos ya se puede con las rutas `/admin` del servidor (con la llave del equipo), pero todavía no hay una app ni un panel web para hacerlo. Los contratistas siguen sin app propia: validar retos se simula con el panel `/demo` o con comandos SQL.
+- Si una publicación es **rechazada**, la app solo muestra el estado «Rechazado»; el motivo ya lo entrega el servidor, pero aún no se muestra en la pantalla.
+- Los **borradores** viven solo en el teléfono: no se pasan a otro teléfono y no incluyen fotos ni la dirección privada.
+- Las pruebas con **TalkBack**, texto al 200 % y modo oscuro en un teléfono real siguen pendientes (ver `docs/accesibilidad.md`).
+- El servidor gratuito puede tardar en responder la primera vez (ver nota arriba).
 
-   Sabrás que está activo porque la terminal muestra `(.venv)` al inicio.
+## Correr el proyecto desde el código
+**Backend**
+```bash
+pip install -r requirements.txt
+cp env.example .env        # llena tus datos de Neon y las llaves secretas
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
+En Render: *Build* `pip install -r requirements.txt` · *Start* `uvicorn main:app --host 0.0.0.0 --port $PORT`.
+El servidor tiene su propio repositorio: [crisalidaBackend](https://github.com/kyevegz/crisalidaBackend).
 
-3. **Instala las dependencias:**
-
-   ```
-   pip install -r requirements.txt
-   ```
-
-4. **Prepara la base de datos.** Crea las tablas corriendo, en orden, los archivos de la carpeta
-   [`sql/`](sql/README.md) (ahí se explica cuáles y en qué orden).
-
-5. **Crea tu archivo `.env`.** Copia `env.example` como `.env` y llena los valores
-   (explicados abajo):
-
-   - Windows: `copy env.example .env`
-   - macOS / Linux: `cp env.example .env`
-
-   El archivo `.env` contiene secretos: **nunca se sube a GitHub** (ya está en `.gitignore`).
-
-6. **Arranca el servidor:**
-
-   ```
-   uvicorn main:app --reload
-   ```
-
-   Queda en <http://127.0.0.1:8000>. La documentación interactiva de todos los endpoints está en
-   <http://127.0.0.1:8000/docs>. El `--reload` reinicia el servidor solo cuando cambias el código.
-
-Si falta una variable obligatoria, el servidor no arranca y dice cuál es
-(por ejemplo: `Falta la variable JWT_SECRET en el archivo .env`).
+**App:** abre la carpeta en Android Studio, en `Apicrisalida.kt` pon `BASE_URL` con la dirección del servidor (terminada en `/`, por ejemplo `https://crisalidabackend.onrender.com/`) y ejecuta **Build → Build APK(s)**.
 
 ## Correr las pruebas
+Las pruebas unitarias (reglas del dictado, PIN, líneas de ayuda, pasos de los formularios, recientes, sugerencia de precio, etc.) están en `app/src/test/`. No necesitan teléfono ni emulador.
 
-Las pruebas automáticas (carpeta [`tests/`](tests/)) revisan las validaciones de las publicaciones y los retos, la
-idempotencia de los envíos, la seguridad (PIN, tokens, cifrado) y las rutas de `/admin`. **No necesitan la base de
-datos de Neon, un `.env` ni internet**: usan una base de datos falsa en memoria (`tests/bd_falsa.py`) y secretos de mentira
-(`tests/conftest.py`). Por eso se pueden correr sin miedo en cualquier momento.
-
-1. Con el entorno virtual activo, instala también las dependencias de pruebas (una sola vez):
-
-   ```
-   pip install -r requirements-dev.txt
-   ```
-
-2. Corre todas las pruebas desde la carpeta del proyecto:
-
-   ```
-   python -m pytest
-   ```
-
-   Al final debe decir algo como `259 passed` (el número crece cuando se agregan pruebas). Si alguna falla, te muestra cuál y en qué línea.
-
-Algunas variantes útiles:
-
-| Comando | Qué hace |
-|---|---|
-| `python -m pytest tests/test_idempotencia.py` | Corre solo un archivo. |
-| `python -m pytest -k "precio"` | Corre solo las pruebas cuyo nombre contiene «precio». |
-| `python -m pytest -x` | Se detiene en la primera que falle. |
-| `python -m pytest -v` | Muestra una línea por cada prueba. |
-
-| Archivo de pruebas | Qué revisa |
-|---|---|
-| `test_publicaciones.py` | Límites de `PublicacionIn` (título, descripción, precio, zona, dirección) y las reglas de `POST /publicaciones`. |
-| `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
-| `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
-| `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
-| `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
-
-**En GitHub**, el flujo [`.github/workflows/pruebas.yml`](.github/workflows/pruebas.yml) corre `pytest` solo en cada
-pull request y en cada cambio a `main`. Si falla, el PR muestra una ✗ roja con el detalle. Para que no se pueda fusionar
-con pruebas en rojo: *Settings → Branches → regla de `main` → Require status checks to pass → «Pruebas del servidor»*
-(el nombre aparece en la lista después de la primera corrida).
-
-**Si agregas una prueba nueva** que toque la base de datos, usa `BDFalsa` de `tests/bd_falsa.py` (imita las
-transacciones: lo que no se confirma con `commit()` se deshace). Si el endpoint hace una consulta que la base falsa
-no conoce, la prueba falla con «consulta no prevista» y el texto de esa consulta: agrégale un manejador en `Cursor._simular`.
-
-## Variables del archivo `.env`
-
-### Base de datos (obligatorias)
-
-En Neon: **Connect** → copia los datos de conexión.
-
-| Variable | Qué es |
-|---|---|
-| `DB_HOST` | Servidor de la base de datos (algo como `ep-xxxx.neon.tech`). |
-| `DB_PORT` | Puerto. Normalmente `5432`. |
-| `DB_USER` | Usuario de la base de datos. |
-| `DB_PASSWORD` | Contraseña de ese usuario. |
-| `DB_NAME` | Nombre de la base de datos. |
-
-La conexión siempre va cifrada (TLS), que es lo que exige Neon.
-
-### Secretos de la aplicación (obligatorios)
-
-Cada uno se genera con el comando indicado y se pega en el `.env`. **Genera valores distintos para
-cada entorno**.
-
-| Variable | Para qué sirve | Cómo generarla |
-|---|---|---|
-| `CLAVE_AES` | Llave que cifra los textos privados de bienestar y los puntos de entrega (AES-256). Debe ser de 32 bytes en base64. **Si la pierdes o la cambias, no se podrán leer los textos ya guardados.** | `python -c "import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())"` |
-| `JWT_SECRET` | Llave con la que se firman los tokens de sesión. Si alguien la conoce, puede fabricar sesiones. | `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
-| `PIN_PEPPER` | Valor secreto extra que se mezcla con cada PIN antes de guardarlo. **Si la cambias, ninguna usuaria podrá iniciar sesión con su PIN.** | `python -c "import secrets;print(secrets.token_urlsafe(32))"` |
-
-### Opcionales
-
-| Variable | Valor por defecto | Qué hace |
-|---|---|---|
-| `JWT_HORAS` | `24` | Cuántas horas dura una sesión antes de pedir el PIN de nuevo. |
-| `REGISTRO_MINUTOS` | `120` | Cuántos minutos tiene una usuaria para terminar su registro una vez iniciado. |
-| `REPOSO_DIAS` | `7` | Días sin usar la app para que Lilu pase a `reposo` (el campo reposo de `GET /progreso/yo`).
-| `AVISO_VERSION` | `1` | Versión vigente del aviso de privacidad y términos. Al cambiarla, a todas las usuarias se les pide aceptar de nuevo en su siguiente login. |
-| `BREVO_API_KEY` | vacío | Llave de la API de Brevo para enviar correos. Sin ella no se envía ningún correo (la app sigue funcionando). |
-| `CORREO_REMITENTE` | vacío | Correo desde el que se envía, verificado en Brevo. Sin él no se envían correos. |
-| `CORREO_NOMBRE_REMITENTE` | `Crisálida` | Nombre que ven las usuarias como remitente. |
-| `CORREO_CODIGO_MINUTOS` | `15` | Minutos que dura el código de verificación que se manda al correo de la usuaria. |
-| `GEMINI_API_KEY` | vacío | Llave de Google AI Studio para el radar de talentos. Sin ella el radar usa un banco de preguntas de respaldo. |
-| `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
-| `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
-| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...`. Sin ella, o si es más corta, la administración queda apagada (503). Va solo en Render y en el gestor de contraseñas. |
-| `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
-
-## Administración (solo el equipo)
-
-Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Todas exigen el encabezado `x-admin-key` con el valor de `ADMIN_API_KEY`: sin él responden 401 y, si la variable no está configurada, 503. Solo se puede revisar lo que está "en revisión" (si ya fue revisado, 409; si no existe, 404). Quien publicó recibe el resultado por correo (si lo tiene verificado) y lo ve en la app.
-
-| Ruta | Qué hace |
-|---|---|
-| `GET /admin/retos/pendientes` | Retos en revisión, con sus reportes. |
-| `POST /admin/retos/{id}/aprobar` | El reto pasa a `abierto` y aparece en el tablero. |
-| `POST /admin/retos/{id}/rechazar` | El reto pasa a `rechazado`. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). |
-| `GET /admin/publicaciones/pendientes` | Productos y servicios en revisión: título, tipo, categoría, precio, fecha, seudónimo de la vendedora, descripción, zona pública y fotos. Nunca la dirección privada ni datos reales de la vendedora. Admite `limite` y `desde`. |
-| `POST /admin/publicaciones/{id}/aprobar` | La publicación pasa a `activo` y aparece en el marketplace. |
-| `POST /admin/publicaciones/{id}/rechazar` | La publicación pasa a `rechazado` y se guarda el motivo. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). La vendedora lo ve en `GET /publicaciones/mias` (campo `motivo_rechazo`). Si la edita, vuelve a revisión. |
-
-Ejemplo:
-
+**Desde la terminal**, en la carpeta del proyecto:
 ```bash
-curl -H "x-admin-key: TU_LLAVE" https://crisalidabackend.onrender.com/admin/publicaciones/pendientes
-curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
-     -d '{"motivo": "Las fotos no se ven bien"}' \
-     https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
+./gradlew testDebugUnitTest          # Linux y macOS
+gradlew.bat testDebugUnitTest        # Windows
 ```
+**Desde Android Studio:** clic derecho sobre la carpeta `app/src/test` → *Run Tests in 'test'*.
 
-Antes de desplegar hay que correr `sql/migraciones/019_moderacion_publicaciones.sql` en Neon.
+El reporte con el detalle de cada prueba queda en `app/build/reports/tests/testDebugUnitTest/index.html`.
 
-## Estructura del proyecto
+**Automático:** en cada pull request, GitHub Actions (`.github/workflows/pruebas.yml`) corre `./gradlew testDebugUnitTest` y marca el PR en rojo si alguna prueba falla. Si falla, en la corrida se puede descargar el reporte.
 
-| Archivo | Qué contiene |
+**Backend:** las pruebas del servidor están en su propio repositorio (`pip install -r requirements-dev.txt` y luego `pytest`).
+
+## Mediciones de rendimiento (versión 1.1.0)
+| Medición |	Resultado |
 |---|---|
-| `main.py` | La aplicación, el registro y el inicio de sesión. |
-| `seguridad.py` | PIN, tokens y cifrado. |
-| `datos_personales.py` | Correo (con verificación), municipio y localidad de la usuaria. |
-| `correo.py` | Envío de correos con Brevo. Prueba: `python correo.py tu_correo@ejemplo.com`. |
-| `dependencias.py` | Quién puede entrar a cada endpoint (modo normal, camuflaje, registro). |
-| `db.py` | Conexión a la base de datos. |
-| `radar.py`, `radar_logica.py` | Radar de talentos y su IA. |
-| `progreso.py` | Flores, niveles y mascota. |
-| `bienestar.py` | Registros de bienestar emocional (cifrados). |
-| `marketplace.py`, `publicaciones.py` | Productos y servicios. |
-| `retos.py` | Retos y entregas. |
-| `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
-| `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
-| `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
-| `sql/` | Scripts de la base de datos. |
+| Fecha y teléfono |	23/11/2026, motorola moto g(20) |
+| Versión	| 1.1.0 (código 2), release firmado |
+| Tamaño del APK	| 18.4 MB (descarga de 17.8 MB); el APK que revisó el profesor pesaba unos 26 MB |
+| Arranque en frío (5 pruebas)	| 1077, 626, 599, 673 y 603 ms; promedio 716 ms y mediana 626 ms |
+| Memoria (PSS total)	| 77.5 MB al inicio y 115.3 MB después de recorrer la app |
+| Respuesta del servidor (/docs, 5 pruebas)	| 0.51, 0.35, 0.31, 0.31 y 0.38 s; promedio 0.37 s |
 
-## Publicarlo en Render
+Interpretación:
+- Arranque: Android vitals considera excesivo un arranque en frío de 5 segundos o más.
+- Memoria: La primera lectura fue en Inicio y la última después de abrir las pantallas (Inicio, retos, marketplace, bienestar, perfil y configuración). Subió unos 38 MB al navegar, y ahí se estabilizó cerca de 118 MB.
+- Servidor: el servidor estaba despierto así que no tomó en cuenta el arranque en frío de Render.
 
-El servidor en producción corre en Render. Los comandos son:
+## Sonidos
+| Archivo | Uso | Duración | Tamaño |
+|---|---|---|---|
+| sfx_flor.ogg | Flor ganada | 0.55 s | ~6.5 KB |
+| sfx_nivel.ogg | Nivel subido | 0.85 s | ~7.3 KB |
+| sfx_envio.ogg | Envío exitoso | 0.35 s | ~4.8 KB |
+| sfx_error.ogg | Error | 0.40 s | ~4.8 KB |
+| sfx_calma_inhala.ogg | Respirar con Lilu: fin de inhalar | 1.6 s | ~8 KB |
+| sfx_calma_exhala.ogg | Respirar con Lilu: fin de exhalar | 2.0 s | ~10 KB |
 
-- **Build:** `pip install -r requirements.txt`
-- **Start:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
-
-Las variables del `.env` se capturan en **Environment** del servicio en Render (no se suben al repo).
-En el plan gratuito el servidor se duerme tras unos minutos sin uso, y la primera petición puede
-tardar de 30 a 60 segundos.
+**Origen:** sonidos propios del proyecto, generados por síntesis (ondas senoidales) con el script `tools/gen_sounds.py` (Python + NumPy/SciPy) y codificados a OGG Vorbis mono 44.1 kHz con ffmpeg (`-q:a 3`). No usan muestras ni material de terceros, por lo que no tienen restricciones de licencia y se distribuyen bajo la misma licencia que el resto del proyecto.
