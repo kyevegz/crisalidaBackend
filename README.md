@@ -103,6 +103,7 @@ cada entorno**.
 | `GEMINI_API_KEY` | vacío | Llave de Google AI Studio para el radar de talentos. Sin ella el radar usa un banco de preguntas de respaldo. |
 | `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
+| `TARIFA_HORA_BASE` | `75` | Pesos por hora de dedicación que la app usa para sugerir el precio de una publicación (la entrega `GET /marketplace/configuracion`). Debe ser un número mayor a 0 y de hasta 100000; si no lo es, se usa 75 y se deja un aviso en el log. |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
 
 ## Estructura del proyecto
@@ -119,6 +120,7 @@ cada entorno**.
 | `progreso.py` | Flores, niveles y mascota. |
 | `bienestar.py` | Registros de bienestar emocional (cifrados). |
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
+| `tarifa.py` | Tarifa base por hora para la sugerencia de precio (`TARIFA_HORA_BASE`). |
 | `retos.py` | Retos y entregas. |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `sql/` | Scripts de la base de datos. |

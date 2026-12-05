@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from db import obtener_conexion
 from dependencias import usuaria_modo_normal
+from tarifa import configuracion_marketplace
 
 router = APIRouter(tags=["Marketplace"])
 
@@ -84,6 +85,13 @@ def catalogo(tipo: Literal["producto", "servicio"] | None = Query(None),
         with conn.cursor() as cur:
             cur.execute(sql, tuple(params))
             return {"publicaciones": [formatear(r) for r in cur.fetchall()]}
+
+
+# OJO: va ANTES de /marketplace/{publicacion_id}; si no, esa ruta atraparía la palabra «configuracion» como si fuera un id.
+@router.get("/marketplace/configuracion")
+def configuracion(usuaria: dict = Depends(usuaria_modo_normal)):
+    """Ajustes que la app necesita para el formulario de publicar (por ahora, la tarifa por hora de la sugerencia de precio)."""
+    return configuracion_marketplace()
 
 
 @router.get("/marketplace/{publicacion_id}")
