@@ -1,4 +1,4 @@
-"""Moderación de retos (issue 7.2). Rutas protegidas para el equipo; después las usará la web de administración.
+"""Moderación de retos (issue 7.2) y de publicaciones (issue 12.12). Rutas protegidas para el equipo; después las usará la web de administración.
 
 Protección
 - Todas piden el encabezado  X-Admin-Key  con la llave de la variable de entorno ADMIN_API_KEY (mínimo 32
@@ -11,9 +11,19 @@ Qué se puede hacer
 - GET  /admin/retos/pendientes        retos en revisión (nuevos o ocultos por reportes), con sus reportes.
 - POST /admin/retos/{id}/aprobar      pasa a 'abierto' y aparece en el tablero.
 - POST /admin/retos/{id}/rechazar     pasa a 'rechazado' con un motivo (se le muestra a la publicadora).
+
 Solo se puede revisar un reto que esté 'en_revision' (si no, 409). Los reportes del reto se marcan como
 descartados (si se aprobó) o resueltos (si se rechazó). La publicadora recibe el resultado por correo y lo ve en
 el detalle de su reto (GET /retos/{id}: reto_estado y motivo_rechazo).
+
+Moderación de publicaciones (productos y servicios), con el mismo flujo
+- GET  /admin/publicaciones/pendientes       publicaciones en revisión: título, tipo, categoría, precio, fecha, seudónimo
+                                             de la vendedora, descripción, zona pública y rutas de las fotos. NUNCA el
+                                             punto de entrega (dirección privada) ni datos reales de la vendedora.
+- POST /admin/publicaciones/{id}/aprobar     pasa a 'activo' y aparece en el marketplace.
+- POST /admin/publicaciones/{id}/rechazar    pasa a 'rechazado' con un motivo; la vendedora lo ve en GET /publicaciones/mias
+                                             (campo motivo_rechazo) y por correo si lo tiene verificado.
+Solo se puede revisar una publicación que esté 'en_revision' (si no, 409; si no existe, 404).
 """
 import hmac
 import logging
@@ -123,3 +133,73 @@ def aprobar(reto_id: str, segundo_plano: BackgroundTasks):
 @router.post("/retos/{reto_id}/rechazar", dependencies=[Depends(equipo)])
 def rechazar(reto_id: str, datos: RechazoIn, segundo_plano: BackgroundTasks):
     return _revisar(reto_id, False, datos.motivo, segundo_plano)
+
+
+# ------------------------------------------------------------ publicaciones (issue 12.12)
+
+@router.get("/publicaciones/pendientes", dependencies=[Depends(equipo)])
+def publicaciones_pendientes(limite: int = Query(50, ge=1, le=200), desde: int = Query(0, ge=0)):
+    """Publicaciones esperando revisión, las más viejas primero. Solo datos que el marketplace ya muestra al público
+    más el seudónimo: no se lee el punto de entrega (cifrado) ni ningún dato real de la vendedora."""
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT p.id, p.titulo, p.tipo, c.nombre AS categoria, p.precio, p.creada_en,
+                          u.seudonimo AS vendedora, p.descripcion, p.zona_publica,
+                          (SELECT json_agg(i.id ORDER BY i.orden) FROM publicacion_imagenes i
+                            WHERE i.publicacion_id = p.id) AS imagenes
+                     FROM publicaciones p
+                     JOIN categorias c ON c.id = p.categoria_id
+                     JOIN usuarias u ON u.id = p.usuaria_id
+                    WHERE p.estado = 'en_revision'
+                    ORDER BY p.creada_en
+                    LIMIT %s OFFSET %s""", (limite, desde))
+            filas = cur.fetchall()
+    publicaciones = []
+    for f in filas:
+        d = dict(f)
+        d["id"] = str(d["id"])
+        d["precio"] = float(d["precio"])
+        d["imagenes"] = [f"/imagenes/{i}" for i in (d["imagenes"] or [])]
+        publicaciones.append(d)
+    return {"publicaciones": publicaciones}
+
+
+def _revisar_publicacion(publicacion_id: str, aprobar: bool, motivo: str | None, segundo_plano: BackgroundTasks) -> dict:
+    nuevo = "activo" if aprobar else "rechazado"
+    with obtener_conexion() as conn:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, titulo, estado, usuaria_id FROM publicaciones WHERE id::text = %s FOR UPDATE",
+                            (publicacion_id,))
+                p = cur.fetchone()
+                if p is None:
+                    raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos esa publicación")
+                if p["estado"] != "en_revision":
+                    raise HTTPException(status.HTTP_409_CONFLICT,
+                                        f"Esa publicación no está en revisión (estado: {p['estado']})")
+                cur.execute("""UPDATE publicaciones SET estado = %s, revisado_en = now(), motivo_rechazo = %s
+                                WHERE id = %s""", (nuevo, None if aprobar else motivo, p["id"]))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    if aprobar:
+        asunto = "Crisálida: tu publicación fue aprobada"
+        texto = (f"¡Buenas noticias! Tu publicación «{p['titulo']}» fue aprobada y ya aparece en el marketplace.")
+    else:
+        asunto = "Crisálida: tu publicación no fue aprobada"
+        texto = (f"Revisamos tu publicación «{p['titulo']}» y por ahora no pudimos aprobarla.\n\nMotivo: {motivo}\n\n"
+                 "Puedes editarla corrigiendo lo anterior y se enviará de nuevo a revisión.")
+    segundo_plano.add_task(avisar_publicadora, p["usuaria_id"], asunto, texto)
+    return {"publicacion_id": str(p["id"]), "estado": nuevo}
+
+
+@router.post("/publicaciones/{publicacion_id}/aprobar", dependencies=[Depends(equipo)])
+def aprobar_publicacion(publicacion_id: str, segundo_plano: BackgroundTasks):
+    return _revisar_publicacion(publicacion_id, True, None, segundo_plano)
+
+
+@router.post("/publicaciones/{publicacion_id}/rechazar", dependencies=[Depends(equipo)])
+def rechazar_publicacion(publicacion_id: str, datos: RechazoIn, segundo_plano: BackgroundTasks):
+    return _revisar_publicacion(publicacion_id, False, datos.motivo, segundo_plano)
