@@ -54,7 +54,11 @@ class PublicacionIn(BaseModel):
     @field_validator("titulo", "descripcion", "nota_precio", "zona_publica")
     @classmethod
     def _texto_publico(cls, v, info):
-        return _sin_contacto(v, info.field_name) if v is not None else v
+        limpio = _sin_contacto(v, info.field_name) if v is not None else v
+        if info.field_name == "titulo" and not limpio:
+            # un título de puros espacios pasaba el largo mínimo y llegaba vacío (None) a la base
+            raise ValueError("Escribe un título para tu publicación")
+        return limpio
 
     @model_validator(mode="after")
     def _segun_tipo(self):
