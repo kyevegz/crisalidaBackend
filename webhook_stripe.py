@@ -28,6 +28,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
 from db import obtener_conexion
+from compras import pago_cancelado, pago_confirmado, pago_fallido
 from cuentas_stripe import manejar_account_updated
 from pagos import configuracion_o_503
 
@@ -79,8 +80,9 @@ def _pendiente(cur, evento: dict) -> None:
 # Si lanza una excepción, todo se deshace y Stripe reintenta. Ejemplo de un issue posterior:
 #   MANEJADORES["payment_intent.succeeded"] = pago_confirmado
 MANEJADORES = {
-    "payment_intent.succeeded": _pendiente,           # pago confirmado (13.7a)
-    "payment_intent.payment_failed": _pendiente,      # pago rechazado (13.7a)
+    "payment_intent.succeeded": pago_confirmado,      # pago confirmado (13.7a)
+    "payment_intent.payment_failed": pago_fallido,    # pago rechazado (13.7a)
+    "payment_intent.canceled": pago_cancelado,        # cobro cancelado sin pagarse (13.7a)
     "payment_intent.requires_action": _pendiente,     # falta un paso de la compradora, p. ej. 3D Secure (13.7a)
     "charge.refunded": _pendiente,                    # reembolso hecho (13.10a)
     "charge.dispute.created": _pendiente,             # la compradora disputó el cargo con su banco (13.10a)
