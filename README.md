@@ -257,6 +257,7 @@ La compradora paga con tarjeta o Google Pay. Los datos de la tarjeta van de la a
 | Ruta | Quién | Qué hace |
 |---|---|---|
 | `POST /pagos/compras` | Compradora | Crea el pedido, el pago y el cobro de Stripe con el total de `GET /pagos/desglose` y devuelve el `client_secret` para mostrar la hoja de pago. Cuerpo: `{"publicacion_id": "...", "metodo": "tarjeta"}`. |
+| `GET /pagos/compras/{pedido_id}` | Compradora | En qué va su compra (`estado`, `pago_estado`, `pagado`). La app lo consulta tras cerrar la hoja de pago: el resultado se muestra cuando el servidor confirma el pago, no cuando la hoja se cierra. |
 | `POST /pagos/compras/{pedido_id}/cancelar` | Compradora | Cancela el cobro y el pedido si siguen pendientes (la app lo llama al cerrar la hoja de pago sin pagar). |
 
 - **`Idempotency-Key` es obligatorio** (un UUID por intento de compra). Reintentar con la misma clave devuelve el mismo pedido y **no cobra dos veces**; sin ella responde 422.
