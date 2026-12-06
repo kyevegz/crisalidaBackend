@@ -1,4 +1,4 @@
-"""Pagos con Stripe: configuración y clave publicable (issue 13.2).
+"""Pagos con Stripe: configuración, clave publicable y desglose de una compra (issues 13.2 y 13.6).
 
 Por ahora SOLO existe el modo de prueba: el dinero nunca es real. Este módulo no cobra nada todavía; deja listo
 el terreno para los issues siguientes (webhooks, compra, reembolsos).
@@ -22,7 +22,10 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from calculo_pagos import MONEDA, centavos_de_pesos, desglose
+from db import obtener_conexion
 from dependencias import usuaria_modo_normal
+from marketplace import _SIN_BLOQUEOS   # la misma regla de «lo bloqueado no se ve» que usa el catálogo
 
 log = logging.getLogger("crisalida.pagos")
 
@@ -132,3 +135,35 @@ def configuracion_publica(
     """Lo que la app necesita para mostrar el formulario de pago: el modo y la clave PUBLICABLE (que es pública
     por diseño). La clave secreta y el secreto de los webhooks nunca salen del servidor."""
     return {"modo": configuracion.modo, "clave_publicable": configuracion.clave_publicable}
+
+
+@router.get("/pagos/desglose/{publicacion_id}")
+def desglose_de_publicacion(
+    publicacion_id: str,
+    usuaria: dict = Depends(usuaria_modo_normal),
+    configuracion: ConfiguracionPagos = Depends(configuracion_o_503),
+):
+    """Lo que pagaría la compradora por una publicación, desglosado, y los métodos de pago que puede usar.
+    Todo viene de calculo_pagos.desglose (en centavos): la app solo lo muestra, no calcula nada.
+    Solo se pueden consultar las publicaciones que se ven en el catálogo (activas, de vendedoras activas y sin bloqueos)."""
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT p.precio
+                     FROM publicaciones p JOIN usuarias u ON u.id = p.usuaria_id
+                    WHERE p.id::text = %s AND p.estado = 'activo' AND u.estado = 'activa' AND u.rol = 'vendedora'
+                      AND """ + _SIN_BLOQUEOS,
+                (publicacion_id, usuaria["id"], usuaria["id"]))
+            fila = cur.fetchone()
+    if fila is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Publicación no encontrada")
+    d = desglose(centavos_de_pesos(fila["precio"]), configuracion.comision_porcentaje)
+    return {
+        "publicacion_id": publicacion_id,
+        "moneda": MONEDA,
+        "precio_centavos": d.precio_centavos,
+        "comision_centavos": d.comision_centavos,
+        "comision_porcentaje": float(d.comision_porcentaje),
+        "total_centavos": d.total_centavos,
+        "metodos": list(d.metodos),
+    }
