@@ -101,6 +101,7 @@ Algunas variantes útiles:
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
+| `test_compras.py` | Compra con tarjeta: pago exitoso, tarjeta rechazada, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
 | `test_cuentas_stripe.py` | Cuentas de vendedoras: sin cuenta, pendiente y verificada, el aviso `account.updated`, que a Stripe solo se mande lo mínimo y los permisos. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
 
@@ -167,7 +168,7 @@ cada entorno**.
 
 ### Pagos con Stripe (solo modo de prueba)
 
-Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). Por ahora el servidor solo sabe leer y validar la configuración de Stripe; todavía no cobra nada.
+Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). El servidor ya puede cobrar con tarjeta (y Google Pay) en modo de prueba; el dinero queda en la cuenta de Crisálida y todavía no se transfiere a las vendedoras.
 
 - Las claves se sacan de [dashboard.stripe.com/test/apikeys](https://dashboard.stripe.com/test/apikeys) con el interruptor de **modo de prueba** activo.
 - Si falta una variable o una clave no es de prueba, los pagos quedan **apagados**: `GET /pagos/config` responde 503 y el resto del servidor sigue funcionando. El motivo (sin mostrar la clave) queda en el log al arrancar.
@@ -200,9 +201,9 @@ Stripe avisa por aquí cuando un pago se confirma, falla o vence; ese aviso es l
 
 - Cada evento trae un id único; se guarda en la tabla `eventos_stripe` (migración `021`) para no procesar el mismo aviso dos veces. **No se guarda el contenido** del evento, solo su id, su tipo y cuándo llegó.
 - Los eventos de modo real se ignoran mientras los pagos estén en modo de prueba.
-- Cada tipo de evento (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.requires_action`, `charge.refunded`, `charge.dispute.created` y `account.updated`) se conecta a su manejador en el diccionario `MANEJADORES` de `webhook_stripe.py`. Por ahora todos solo dejan constancia en el log; cada issue de pagos agrega el suyo.
+- Cada tipo de evento (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `payment_intent.requires_action`, `charge.refunded`, `charge.dispute.created` y `account.updated`) se conecta a su manejador en el diccionario `MANEJADORES` de `webhook_stripe.py`. Ya funcionan `account.updated` (13.5a) y los tres `payment_intent.succeeded`, `.payment_failed` y `.canceled` (13.7a); los demás solo dejan constancia en el log hasta que su issue los conecte.
 - **Para probarlo en tu computadora:** instala la [CLI de Stripe](https://docs.stripe.com/stripe-cli), inicia sesión con `stripe login` y corre `stripe listen --forward-to localhost:8000/pagos/webhook`. Imprime un secreto `whsec_...`: ponlo en tu `.env` como `STRIPE_WEBHOOK_SECRET`. Con `stripe trigger payment_intent.succeeded` mandas un aviso de prueba.
-- **En Render:** en el panel de Stripe (modo de prueba) → *Developers → Webhooks* se agrega un endpoint con `https://<tu-servicio>.onrender.com/pagos/webhook` y los seis eventos de arriba; su *Signing secret* va en Render como `STRIPE_WEBHOOK_SECRET`.
+- **En Render:** en el panel de Stripe (modo de prueba) → *Developers → Webhooks* se agrega un endpoint con `https://<tu-servicio>.onrender.com/pagos/webhook` y los siete eventos de arriba (incluido `payment_intent.canceled`); su *Signing secret* va en Render como `STRIPE_WEBHOOK_SECRET`.
 - Si una clave secreta se pegó en un chat, un correo o un commit, hay que cambiarla en Stripe (*Roll key*) y actualizarla en Render.
 
 ## Administración (solo el equipo)
@@ -249,6 +250,23 @@ Para recibir dinero, cada vendedora se verifica con Stripe. **Crisálida no ve n
 - Necesita la variable `PAGOS_URL_BASE` (ver arriba). Para recibir `account.updated` de cuentas conectadas, el endpoint del webhook en Stripe debe escuchar también **eventos de cuentas conectadas** (ver `STRIPE_WEBHOOK_SECRET_CONNECT`).
 - Para probar: con `stripe listen` corriendo, una vendedora de prueba pide su enlace, abre la página de Stripe y usa los datos de prueba que Stripe indica ahí (nunca datos reales).
 
+#### Compra con tarjeta (`POST /pagos/compras`)
+
+La compradora paga con tarjeta o Google Pay. Los datos de la tarjeta van de la app directo a Stripe: **este servidor nunca los ve**.
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /pagos/compras` | Compradora | Crea el pedido, el pago y el cobro de Stripe con el total de `GET /pagos/desglose` y devuelve el `client_secret` para mostrar la hoja de pago. Cuerpo: `{"publicacion_id": "...", "metodo": "tarjeta"}`. |
+| `POST /pagos/compras/{pedido_id}/cancelar` | Compradora | Cancela el cobro y el pedido si siguen pendientes (la app lo llama al cerrar la hoja de pago sin pagar). |
+
+- **`Idempotency-Key` es obligatorio** (un UUID por intento de compra). Reintentar con la misma clave devuelve el mismo pedido y **no cobra dos veces**; sin ella responde 422.
+- Respuestas: `403` compra de su propia publicación, `404` la publicación no existe o no se ve, `422` precio menor al mínimo ($10.00 con tarjeta), `502` Stripe no respondió, `503` pagos apagados.
+- **El pedido solo pasa a pagado cuando llega el webhook** `payment_intent.succeeded` (y su monto coincide con el calculado). Un pago rechazado (`payment_intent.payment_failed`) deja pedido y pago en `fallido`; un cobro cancelado (`payment_intent.canceled`) los deja en `cancelado` y `vencido`.
+- Una publicación **no se bloquea** por un pago que falla o no se completa: comprar no aparta nada, y los pagos que nadie completa en 2 horas se cancelan solos la siguiente vez que alguien compra. Si después llega un pago exitoso de uno cancelado, se respeta (la compradora sí pagó).
+- Estados: pedido `pendiente → entregado` (pago confirmado) o `fallido` / `cancelado`; pago `pendiente → pagado` o `fallido` / `vencido`. El paso a `completado`/`liberado` (transferir a la vendedora) es del issue 13.9.
+- A Stripe se le manda solo el monto, la moneda (MXN), la referencia del pedido y el pago, y un `transfer_group`. Los métodos permitidos se piden con `allowed_payment_method_types` (Stripe ya no acepta `payment_method_types`); el `client_secret` no se guarda en la base.
+- **Para probarlo:** con una compradora y una publicación visible, llama al endpoint y confirma el pago en la app con una tarjeta de prueba de Stripe (p. ej. `4242 4242 4242 4242`; para un rechazo, `4000 0000 0000 0002`). Con `stripe listen` corriendo, o con el webhook de Render configurado, el pedido pasa a `entregado`.
+
 Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`), `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) y `sql/migraciones/022_cuentas_stripe.sql` (tabla `cuentas_stripe`) en Neon. Las tres se pueden repetir sin problema.
 
 ## Estructura del proyecto
@@ -268,6 +286,7 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `pagos.py` | Configuración de Stripe (modo de prueba), `GET /pagos/config` y `GET /pagos/desglose/{publicacion_id}`. |
 | `calculo_pagos.py` | El cálculo de la comisión, el total y los métodos de pago disponibles (una sola función que usan el servidor y la app). No usa base de datos ni Stripe. |
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
+| `compras.py` | Compra con tarjeta: crea el pedido, el pago y el cobro de Stripe; cancelar una compra; y los manejadores del webhook que confirman, rechazan o cancelan el pago. |
 | `cuentas_stripe.py` | Cuentas de vendedoras en Stripe Connect: crea su cuenta, le da el enlace de registro y guarda si ya quedó verificada. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
