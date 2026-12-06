@@ -97,6 +97,8 @@ Algunas variantes útiles:
 | `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
 | `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
+| `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
+| `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
@@ -169,6 +171,20 @@ Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](htt
 - Si falta una variable o una clave no es de prueba, los pagos quedan **apagados**: `GET /pagos/config` responde 503 y el resto del servidor sigue funcionando. El motivo (sin mostrar la clave) queda en el log al arrancar.
 - Las claves nunca se escriben en los logs ni en las respuestas.
 
+#### Total de una compra y métodos de pago (`GET /pagos/desglose/{publicacion_id}`)
+
+La app **no calcula** lo que paga la compradora: se lo pide al servidor, que usa una sola función (`calculo_pagos.desglose`). La respuesta trae todo en **centavos**:
+
+```json
+{"publicacion_id": "...", "moneda": "MXN", "precio_centavos": 25000, "comision_centavos": 2000,
+ "comision_porcentaje": 8.0, "total_centavos": 27000, "metodos": ["tarjeta", "oxxo", "transferencia"]}
+```
+
+- `total = precio + comisión`: la vendedora recibe el precio completo y la compradora paga la comisión encima (8 % por defecto, ajustable con `COMISION_PORCENTAJE`).
+- **Redondeo:** la comisión se redondea al centavo más cercano y, si queda justo a la mitad, se sube (ejemplo al 8 %: $19.99 → $1.60).
+- **Métodos según el total:** tarjeta y transferencia desde $10.00; OXXO de $10.00 a $10,000.00 (ambos incluidos). Con un total menor a $10.00 la lista `metodos` va vacía.
+- Solo funciona para publicaciones que se ven en el catálogo (404 si no existe o está bloqueada) y con los pagos configurados (503 si no).
+
 #### Webhook de Stripe (`POST /pagos/webhook`)
 
 Stripe avisa por aquí cuando un pago se confirma, falla o vence; ese aviso es la fuente de verdad, no la pantalla de la app. La ruta no usa sesión de usuaria: la **firma** del aviso (encabezado `Stripe-Signature`, con `STRIPE_WEBHOOK_SECRET`) es la autenticación.
@@ -225,7 +241,8 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `progreso.py` | Flores, niveles y mascota. |
 | `bienestar.py` | Registros de bienestar emocional (cifrados). |
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
-| `pagos.py` | Configuración de Stripe (modo de prueba) y `GET /pagos/config`. |
+| `pagos.py` | Configuración de Stripe (modo de prueba), `GET /pagos/config` y `GET /pagos/desglose/{publicacion_id}`. |
+| `calculo_pagos.py` | El cálculo de la comisión, el total y los métodos de pago disponibles (una sola función que usan el servidor y la app). No usa base de datos ni Stripe. |
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
