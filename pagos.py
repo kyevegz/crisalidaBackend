@@ -8,6 +8,7 @@ Variables de entorno (ver README, «Pagos con Stripe»)
 - STRIPE_SECRET_KEY        clave secreta de PRUEBA (empieza con sk_test_). Solo vive en Render, nunca en el repositorio.
 - STRIPE_PUBLISHABLE_KEY   clave publicable de PRUEBA (empieza con pk_test_). La app la usa para el formulario de pago.
 - STRIPE_WEBHOOK_SECRET    secreto de firma de los webhooks (empieza con whsec_).
+- COMISION_PORCENTAJE      comisión de Crisálida sobre el precio (8 por defecto; de 0 a 100, hasta 2 decimales).
 
 Reglas
 - Si falta una variable o la configuración no es la permitida, los pagos quedan APAGADOS: los endpoints de este
@@ -17,6 +18,7 @@ Reglas
 import logging
 import os
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
@@ -28,6 +30,7 @@ router = APIRouter(tags=["pagos"])
 
 MENSAJE_NO_DISPONIBLE = "Los pagos no están disponibles por ahora"
 VARIABLES = ("STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET")
+COMISION_POR_DEFECTO = "8"   # % sobre el precio; se cambia con la variable COMISION_PORCENTAJE, no en el código
 
 
 class PagosNoDisponibles(Exception):
@@ -45,6 +48,22 @@ class ConfiguracionPagos:
     clave_secreta: str = field(repr=False)
     clave_publicable: str = field(repr=False)
     secreto_webhook: str = field(repr=False)
+    comision_porcentaje: Decimal = Decimal(COMISION_POR_DEFECTO)
+
+
+def comision_porcentaje() -> Decimal:
+    """Porcentaje de comisión de Crisálida, leído de COMISION_PORCENTAJE (8 si no existe o está vacía).
+    Debe ser un número de 0 a 100 con hasta 2 decimales (como lo guarda la columna pagos.comision_porcentaje);
+    si no, levanta PagosNoDisponibles en vez de cobrar con un porcentaje equivocado."""
+    texto = os.getenv("COMISION_PORCENTAJE", "").strip() or COMISION_POR_DEFECTO
+    error = PagosNoDisponibles("COMISION_PORCENTAJE debe ser un número de 0 a 100 con hasta 2 decimales")
+    try:
+        valor = Decimal(texto)
+    except InvalidOperation:
+        raise error
+    if not valor.is_finite() or not (Decimal(0) <= valor <= Decimal(100)) or valor != valor.quantize(Decimal("0.01")):
+        raise error
+    return valor
 
 
 def leer_configuracion() -> ConfiguracionPagos:
@@ -73,6 +92,7 @@ def leer_configuracion() -> ConfiguracionPagos:
         clave_secreta=valores["STRIPE_SECRET_KEY"],
         clave_publicable=valores["STRIPE_PUBLISHABLE_KEY"],
         secreto_webhook=valores["STRIPE_WEBHOOK_SECRET"],
+        comision_porcentaje=comision_porcentaje(),
     )
 
 

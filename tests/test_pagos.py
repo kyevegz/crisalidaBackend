@@ -6,6 +6,7 @@ Las claves de prueba se arman con «+» para que ningún escáner de secretos la
 import logging
 import sys
 import types
+from decimal import Decimal
 
 import pytest
 from fastapi import FastAPI
@@ -23,7 +24,7 @@ SECRETA_REAL = "sk_" + "live_" + "d" * 24
 @pytest.fixture(autouse=True)
 def entorno_limpio(monkeypatch):
     """Cada prueba empieza sin ninguna variable de pagos."""
-    for nombre in ("PAGOS_MODO", *pagos.VARIABLES):
+    for nombre in ("PAGOS_MODO", "COMISION_PORCENTAJE", *pagos.VARIABLES):
         monkeypatch.delenv(nombre, raising=False)
 
 
@@ -107,6 +108,42 @@ def test_la_configuracion_no_muestra_las_claves_al_imprimirla(configurado):
     texto = repr(pagos.leer_configuracion())
     for secreto in (SECRETA, PUBLICABLE, WEBHOOK):
         assert secreto not in texto
+
+
+# --- comisión (issue 13.4) ---
+
+def test_comision_por_defecto_es_8():
+    assert pagos.comision_porcentaje() == Decimal("8")
+
+
+def test_comision_vacia_usa_el_valor_por_defecto(monkeypatch):
+    monkeypatch.setenv("COMISION_PORCENTAJE", "  ")
+    assert pagos.comision_porcentaje() == Decimal("8")
+
+
+@pytest.mark.parametrize("texto, esperado", [("10", "10"), ("7.5", "7.5"), ("0", "0"), ("100", "100"), (" 6.25 ", "6.25")])
+def test_comision_se_lee_de_la_configuracion(monkeypatch, texto, esperado):
+    monkeypatch.setenv("COMISION_PORCENTAJE", texto)
+    assert pagos.comision_porcentaje() == Decimal(esperado)
+
+
+@pytest.mark.parametrize("texto", ["abc", "-1", "100.01", "101", "8.123", "nan", "inf", "8%"])
+def test_comision_invalida_no_se_acepta(monkeypatch, texto):
+    monkeypatch.setenv("COMISION_PORCENTAJE", texto)
+    with pytest.raises(pagos.PagosNoDisponibles) as e:
+        pagos.comision_porcentaje()
+    assert "COMISION_PORCENTAJE" in e.value.motivo
+
+
+def test_la_configuracion_incluye_la_comision(configurado, monkeypatch):
+    assert pagos.leer_configuracion().comision_porcentaje == Decimal("8")
+    monkeypatch.setenv("COMISION_PORCENTAJE", "5")
+    assert pagos.leer_configuracion().comision_porcentaje == Decimal("5")
+
+
+def test_comision_invalida_apaga_los_pagos(configurado, monkeypatch, cliente):
+    monkeypatch.setenv("COMISION_PORCENTAJE", "abc")
+    assert cliente.get("/pagos/config").status_code == 503
 
 
 # --- cliente de Stripe (falso) ---

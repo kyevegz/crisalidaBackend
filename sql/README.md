@@ -37,6 +37,24 @@ Córrelas en este orden, completas, en el editor SQL de Neon (o con `psql`):
 | 017 | `017_no_aceptar_reto_propio.sql` | Regla en la BD (trigger): una usuaria no puede aceptar un reto que publicó ella (se puede repetir sin problema) |
 | 018 | `018_rechazo_de_entregas.sql` | Motivo, fecha y número de rechazos de una entrega de reto (al rechazarla, la usuaria puede volver a entregar o abandonar) (se puede repetir sin problema) |
 | 019 | `019_moderacion_publicaciones.sql` | Motivo de rechazo y fecha de revisión de las publicaciones, e índice de las que esperan revisión (se puede repetir sin problema) |
+| 020 | `020_pagos.sql` | Pagos con Stripe: extiende `pedidos` (compradora real, vendedora, publicación **o** reto, estados nuevos) y crea la tabla `pagos` con los montos en centavos. **Correr antes de desplegar** (se puede repetir sin problema; no cambia los pedidos que ya existen) |
+
+### Estados de pedidos y pagos (020)
+
+| Estado | En `pedidos` | En `pagos` |
+|---|---|---|
+| `pendiente` | Esperando el pago | Esperando el pago |
+| `pagado` | (no existe: ver `entregado`) | Pago confirmado, todavía no liberado |
+| `entregado` | Pago confirmado = entrega confirmada | (no existe) |
+| `liberado` | (no existe: ver `completado`) | Transferido a la vendedora |
+| `completado` | Dinero liberado: cuenta como venta y suma flores | (no existe) |
+| `reembolsado` | Se devolvió el dinero a la compradora | Se devolvió el dinero |
+| `vencido` | La ficha de OXXO o transferencia venció sin pago | Igual |
+| `fallido` | El pago fue rechazado | Igual |
+| `cancelado` | Se canceló antes de pagar | (no existe) |
+| `en_custodia` | Ya no se usa; se conserva por los datos viejos | (no existe) |
+
+Camino normal: `pedidos` pendiente → entregado → completado, y `pagos` pendiente → pagado → liberado. Los montos de `pagos` van en **centavos** y `total = precio + comisión` lo exige la base de datos. El porcentaje de comisión sale de la variable `COMISION_PORCENTAJE` (8 por defecto).
 
 Notas:
 - `002` **no** va dentro de una transacción (no tiene `BEGIN/COMMIT`). Si falla a la mitad, revisa qué alcanzó a crear antes de repetirla.
