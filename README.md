@@ -240,11 +240,12 @@ Para recibir dinero, cada vendedora se verifica con Stripe. **Crisálida no ve n
 | Ruta | Quién | Qué hace |
 |---|---|---|
 | `GET /pagos/cuenta` | Vendedora | Su estado. Si no está verificada, lo consulta a Stripe en el momento. |
-| `POST /pagos/cuenta/enlace` | Vendedora | Crea su cuenta si no la tiene y devuelve un enlace **nuevo** al registro de Stripe (sirve una vez y caduca). Con la cuenta verificada devuelve `enlace: null`. |
+| `POST /pagos/cuenta/enlace` | Vendedora | Crea su cuenta si no la tiene y devuelve un enlace **nuevo** al registro de Stripe (sirve una vez y caduca). Con la cuenta verificada devuelve `enlace: null`; sin correo verificado, 409. |
 | `GET /pagos/cuenta/regreso`, `/pagos/cuenta/expirado` | Pública | Páginas a las que Stripe regresa a la vendedora. No llevan datos. |
 
 - El estado se mantiene con el aviso `account.updated` del webhook. Un aviso más viejo que el último aplicado no lo pisa.
 - Una vendedora **sin cuenta verificada sí puede publicar**; lo que no se puede es transferirle dinero. El issue 13.9 debe usar `cuentas_stripe.cuenta_verificada(cur, usuaria_id)`: devuelve el id de Stripe si está verificada y `None` si no.
+- La cuenta se crea con la API v2 de Stripe (`/v2/core/accounts`; Stripe ya no deja crear cuentas conectadas nuevas con la v1). Stripe exige un correo de contacto: se usa el **correo verificado** de la vendedora. Si no lo tiene, `POST /pagos/cuenta/enlace` responde 409 y la app le pide agregarlo en Configuración. A Stripe solo se le manda ese correo, el país, la referencia interna y la capacidad de recibir transferencias.
 - Necesita la variable `PAGOS_URL_BASE` (ver arriba). Para recibir `account.updated` de cuentas conectadas, el endpoint del webhook en Stripe debe escuchar también **eventos de cuentas conectadas** (ver `STRIPE_WEBHOOK_SECRET_CONNECT`).
 - Para probar: con `stripe listen` corriendo, una vendedora de prueba pide su enlace, abre la página de Stripe y usa los datos de prueba que Stripe indica ahí (nunca datos reales).
 

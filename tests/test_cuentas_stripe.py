@@ -29,6 +29,7 @@ UID = "11111111-1111-1111-1111-111111111111"
 class BaseFalsa:
     def __init__(self):
         self.filas = {}          # usuaria_id -> {"stripe_account_id", "estado", "evento_en"}
+        self.usuarias = {UID: {"correo": "vende@example.com", "correo_verificado": True}}
         self.confirmaciones = 0
 
     @contextmanager
@@ -67,7 +68,9 @@ class CursorFalso:
     def execute(self, sql, params=None):
         sql = " ".join(sql.split())
         filas = self.base.filas
-        if sql.startswith("SELECT stripe_account_id, estado FROM cuentas_stripe"):
+        if sql.startswith("SELECT correo, correo_verificado FROM usuarias"):
+            self.fila = self.base.usuarias.get(params[0])
+        elif sql.startswith("SELECT stripe_account_id, estado FROM cuentas_stripe"):
             f = filas.get(params[0])
             self.fila = {"stripe_account_id": f["stripe_account_id"], "estado": f["estado"]} if f else None
         elif sql.startswith("SELECT stripe_account_id FROM cuentas_stripe WHERE usuaria_id = %s AND estado"):
@@ -87,30 +90,39 @@ class CursorFalso:
             raise AssertionError(f"consulta no prevista: {sql}")
 
 
+def cuenta_v2(estado, acct="acct_prueba1"):
+    """Una cuenta de la API v2 de Stripe con el estado de su capacidad de recibir transferencias."""
+    return {"id": acct, "object": "v2.core.account",
+            "configuration": {"recipient": {"capabilities": {"stripe_balance": {"stripe_transfers": {"status": estado}}}}}}
+
+
 # ---------------------------------------------------------------- Stripe falso
 
 class StripeFalso:
+    """Imita `cliente.v2.core.accounts` y `cliente.v2.core.account_links` (API v2 de Stripe)."""
+
     def __init__(self):
         self.creadas = []          # (params, options)
         self.enlaces = []          # params
-        self.cuenta = {"id": "acct_prueba1", "details_submitted": False, "capabilities": {"transfers": "inactive"}}
+        self.cuenta = cuenta_v2("restricted")
         self.falla = False
+        self.v2 = type("V2", (), {"core": self})()
 
     @property
     def accounts(self):
-        return self
+        return type("A", (), {"create": self._crear, "retrieve": self._leer})
 
     @property
     def account_links(self):
         return type("L", (), {"create": self._enlace})
 
-    def create(self, params, options=None):
+    def _crear(self, params, options=None):
         if self.falla:
             raise RuntimeError("Stripe caído: sk_test_secreto")
         self.creadas.append((params, options))
         return {"id": self.cuenta["id"]}
 
-    def retrieve(self, id_):
+    def _leer(self, id_, params=None):
         if self.falla:
             raise RuntimeError("Stripe caído")
         return self.cuenta
@@ -119,7 +131,8 @@ class StripeFalso:
         if self.falla:
             raise RuntimeError("Stripe caído")
         self.enlaces.append(params)
-        return {"url": f"https://connect.stripe.com/setup/e/{len(self.enlaces)}", "expires_at": 1_800_000_000}
+        return {"url": f"https://accounts.stripe.com/r/acct_prueba1#alu_{len(self.enlaces)}",
+                "expires_at": "2026-12-06T22:00:00.000Z"}
 
 
 @pytest.fixture(autouse=True)
@@ -150,6 +163,12 @@ def evento_de_cuenta(acct="acct_prueba1", transfers="inactive", enviados=False, 
                                 "capabilities": {"transfers": transfers}}}}
 
 
+def evento_v2(estado, acct="acct_prueba1", creado=1_800_000_000):
+    """El aviso trae la cuenta con la forma de la API v2."""
+    return {"id": "evt_2", "type": "account.updated", "created": creado, "livemode": False,
+            "data": {"object": cuenta_v2(estado, acct)}}
+
+
 def aplicar(base, evento):
     cur = CursorFalso(base)
     cuentas_stripe.manejar_account_updated(cur, evento)
@@ -166,6 +185,11 @@ def aplicar(base, evento):
     ({"details_submitted": True, "capabilities": {"transfers": "pending"}}, "pendiente"),
     ({"details_submitted": True, "capabilities": {"transfers": "active"}}, "verificada"),
     ({"capabilities": {"transfers": "active"}}, "verificada"),
+    (cuenta_v2("active"), "verificada"),
+    (cuenta_v2("pending"), "pendiente"),
+    (cuenta_v2("restricted"), "sin_verificar"),
+    (cuenta_v2("rejected"), "sin_verificar"),
+    (cuenta_v2("algo_nuevo"), "sin_verificar"),
 ])
 def test_estado_de_cuenta(cuenta, esperado):
     assert cuentas_stripe.estado_de_cuenta(cuenta) == esperado
@@ -184,27 +208,42 @@ def test_el_enlace_crea_la_cuenta_y_da_el_enlace_de_stripe(mundo):
     r = mundo.cliente.post("/pagos/cuenta/enlace")
     assert r.status_code == 200
     cuerpo = r.json()
-    assert cuerpo["enlace"].startswith("https://connect.stripe.com/")
+    assert cuerpo["enlace"].startswith("https://accounts.stripe.com/")
+    assert isinstance(cuerpo["expira_en"], str)
     assert cuerpo["estado"] == "sin_verificar" and cuerpo["tiene_cuenta"] is True
     assert mundo.base.filas[UID]["stripe_account_id"] == "acct_prueba1"
     enlace = mundo.stripe.enlaces[0]
-    assert enlace["account"] == "acct_prueba1" and enlace["type"] == "account_onboarding"
-    assert enlace["return_url"] == BASE_URL + "/pagos/cuenta/regreso"
-    assert enlace["refresh_url"] == BASE_URL + "/pagos/cuenta/expirado"
+    assert enlace["account"] == "acct_prueba1"
+    assert enlace["use_case"]["type"] == "account_onboarding"
+    assert enlace["use_case"]["account_onboarding"] == {
+        "return_url": BASE_URL + "/pagos/cuenta/regreso", "refresh_url": BASE_URL + "/pagos/cuenta/expirado"}
 
 
 def test_a_stripe_solo_se_manda_lo_minimo(mundo):
     mundo.cliente.post("/pagos/cuenta/enlace")
     params, opciones = mundo.stripe.creadas[0]
-    assert set(params) == {"country", "controller", "capabilities", "metadata"}
-    assert params["country"] == "MX" and params["metadata"] == {"usuaria_id": UID}
-    assert params["capabilities"] == {"transfers": {"requested": True}}
-    assert params["controller"]["fees"]["payer"] == "application"
-    assert params["controller"]["losses"]["payments"] == "application"
+    assert set(params) == {"contact_email", "identity", "dashboard", "defaults", "configuration", "include", "metadata"}
+    assert params["contact_email"] == "vende@example.com"
+    assert params["identity"] == {"country": "MX"}                      # solo el país: nada de nombre ni documentos
+    assert params["dashboard"] == "express"
+    assert params["defaults"]["responsibilities"] == {"fees_collector": "application", "losses_collector": "application"}
+    assert params["configuration"]["recipient"]["capabilities"]["stripe_balance"]["stripe_transfers"] == {"requested": True}
+    assert params["metadata"] == {"usuaria_id": UID}
     assert opciones == {"idempotency_key": f"crisalida-cuenta-{UID}"}
-    # nada de identidad: ni correo, ni nombre, ni teléfono, ni datos de empresa o persona
-    for prohibido in ("email", "individual", "business_profile", "company", "business_type", "tos_acceptance"):
+    for prohibido in ("contact_phone", "display_name", "business_profile", "individual", "company"):
         assert prohibido not in params
+
+
+@pytest.mark.parametrize("usuaria", [None, {"correo": None, "correo_verificado": False},
+                                     {"correo": "vende@example.com", "correo_verificado": False}])
+def test_sin_correo_verificado_no_se_crea_la_cuenta(mundo, usuaria):
+    if usuaria is None:
+        del mundo.base.usuarias[UID]
+    else:
+        mundo.base.usuarias[UID] = usuaria
+    r = mundo.cliente.post("/pagos/cuenta/enlace")
+    assert r.status_code == 409 and "correo" in r.json()["detail"]
+    assert mundo.stripe.creadas == [] and UID not in mundo.base.filas
 
 
 def test_la_base_solo_guarda_el_id_y_el_estado(mundo):
@@ -229,7 +268,7 @@ def test_pendiente_el_webhook_actualiza_y_el_enlace_no_crea_otra_cuenta(mundo):
 
 def test_get_consulta_a_stripe_si_no_esta_verificada(mundo):
     mundo.cliente.post("/pagos/cuenta/enlace")
-    mundo.stripe.cuenta = {"id": "acct_prueba1", "details_submitted": True, "capabilities": {"transfers": "pending"}}
+    mundo.stripe.cuenta = cuenta_v2("pending")
     r = mundo.cliente.get("/pagos/cuenta")
     assert r.json()["estado"] == "pendiente"
     assert mundo.base.filas[UID]["estado"] == "pendiente"
@@ -281,6 +320,12 @@ def test_un_aviso_viejo_no_pisa_a_uno_nuevo(mundo):
     aplicar(mundo.base, evento_de_cuenta(enviados=True, transfers="pending", creado=1_800_000_100))   # llegó tarde
     assert mundo.base.filas[UID]["estado"] == "verificada"
     assert mundo.base.filas[UID]["evento_en"] == datetime.fromtimestamp(1_800_000_200, tz=timezone.utc)
+
+
+def test_el_aviso_con_forma_v2_tambien_actualiza(mundo):
+    mundo.cliente.post("/pagos/cuenta/enlace")
+    aplicar(mundo.base, evento_v2("active"))
+    assert mundo.base.filas[UID]["estado"] == "verificada"
 
 
 def test_aviso_de_una_cuenta_que_no_es_de_ninguna_vendedora_se_ignora(mundo):

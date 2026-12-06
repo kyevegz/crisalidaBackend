@@ -16,7 +16,8 @@ Rutas (solo vendedoras, modo normal):
   GET  /pagos/cuenta/regreso y /pagos/cuenta/expirado   páginas públicas a las que Stripe regresa a la vendedora
 
 El estado lo mantiene el webhook `account.updated` (`manejar_account_updated`, conectado en webhook_stripe.py).
-Se usa la API de cuentas «v1» de Stripe: es la que emite `account.updated`.
+Se usa la API de cuentas v2 de Stripe (`/v2/core/accounts`): Stripe ya no deja crear cuentas conectadas nuevas con la v1.
+Para crear la cuenta Stripe exige un correo de contacto: se usa el correo VERIFICADO de la vendedora (si no lo tiene, 409).
 """
 import logging
 import os
@@ -40,12 +41,30 @@ MENSAJE_STRIPE = "No pudimos comunicarnos con Stripe. Inténtalo de nuevo en uno
 
 # ---------------------------------------------------------------- lógica pura
 
+def _estado_de_capacidad(estado) -> str | None:
+    """Estado de una capacidad de Stripe v2 (`status`) → nuestro estado. None si no es un valor conocido."""
+    if estado == "active":
+        return VERIFICADA
+    if estado == "pending":
+        return PENDIENTE
+    if estado in ("restricted", "unsupported", "rejected", "inactive"):
+        return SIN_VERIFICAR
+    return None
+
+
 def estado_de_cuenta(cuenta) -> str:
-    """Traduce una cuenta de Stripe (la de un evento `account.updated` o la que devuelve la API) a nuestro estado.
-    Solo mira las banderas de Stripe; nunca datos de identidad."""
+    """Traduce una cuenta de Stripe (la que devuelve la API v2 o la del aviso `account.updated`) a nuestro estado.
+    Solo mira las banderas de Stripe; nunca datos de identidad.
+    v2: configuration.recipient.capabilities.stripe_balance.stripe_transfers.status (active / pending / restricted).
+    Si el aviso trae la forma v1 (capabilities.transfers, details_submitted) también se entiende."""
     cuenta = cuenta or {}
-    capacidades = cuenta.get("capabilities") or {}
-    transferencias = capacidades.get("transfers")
+    v2 = ((((cuenta.get("configuration") or {}).get("recipient") or {}).get("capabilities") or {})
+          .get("stripe_balance") or {}).get("stripe_transfers")
+    if isinstance(v2, dict):
+        conocido = _estado_de_capacidad(v2.get("status"))
+        if conocido is not None:
+            return conocido
+    transferencias = (cuenta.get("capabilities") or {}).get("transfers")
     if transferencias == "active":
         return VERIFICADA
     if transferencias == "pending" or cuenta.get("details_submitted") is True:
@@ -53,19 +72,17 @@ def estado_de_cuenta(cuenta) -> str:
     return SIN_VERIFICAR
 
 
-def parametros_de_cuenta(usuaria_id: str) -> dict:
-    """Lo ÚNICO que se le manda a Stripe al crear la cuenta: país, quién paga comisiones y pérdidas (la plataforma),
-    que Stripe pida los datos (`requirement_collection`), la capacidad de recibir transferencias y el id de la
-    usuaria como referencia. Ni nombre, ni correo, ni teléfono: Stripe los pide a la vendedora directamente."""
+def parametros_de_cuenta(correo: str, usuaria_id: str) -> dict:
+    """Lo ÚNICO que se le manda a Stripe al crear la cuenta (API v2): país, Dashboard express, que la plataforma
+    cubra comisiones y pérdidas, la capacidad de recibir transferencias, el correo de contacto (Stripe lo exige para
+    cuentas «recipient») y el id de la usuaria como referencia. Ni nombre, ni teléfono: Stripe se los pide a la vendedora."""
     return {
-        "country": PAIS,
-        "controller": {
-            "stripe_dashboard": {"type": "express"},
-            "fees": {"payer": "application"},
-            "losses": {"payments": "application"},
-            "requirement_collection": "stripe",
-        },
-        "capabilities": {"transfers": {"requested": True}},
+        "contact_email": correo,
+        "identity": {"country": PAIS},
+        "dashboard": "express",
+        "defaults": {"responsibilities": {"fees_collector": "application", "losses_collector": "application"}},
+        "configuration": {"recipient": {"capabilities": {"stripe_balance": {"stripe_transfers": {"requested": True}}}}},
+        "include": ["configuration.recipient"],
         "metadata": {"usuaria_id": usuaria_id},
     }
 
@@ -132,7 +149,8 @@ def mi_cuenta(usuaria: dict = Depends(usuaria_vendedora), _c: ConfiguracionPagos
     if fila is None or fila["estado"] == VERIFICADA:
         return _respuesta(fila)
     try:
-        nuevo = estado_de_cuenta(cliente_stripe().accounts.retrieve(fila["stripe_account_id"]))
+        nuevo = estado_de_cuenta(cliente_stripe().v2.core.accounts.retrieve(
+            fila["stripe_account_id"], params={"include": ["configuration.recipient"]}))
     except Exception:
         log.exception("No se pudo consultar la cuenta de Stripe de la usuaria %s", uid)   # se queda con el estado guardado
         return _respuesta(fila)
@@ -154,7 +172,7 @@ def mi_cuenta(usuaria: dict = Depends(usuaria_vendedora), _c: ConfiguracionPagos
 def enlace_de_registro(usuaria: dict = Depends(usuaria_vendedora), _c: ConfiguracionPagos = Depends(configuracion_o_503)):
     """Crea la cuenta conectada de la vendedora (si no la tiene) y le da un enlace NUEVO al registro de Stripe.
     El enlace sirve una sola vez y caduca en minutos: si ya empezó o lo dejó a medias, se pide otro aquí.
-    Si su cuenta ya está verificada, `enlace` viene vacío.   503 pagos apagados · 502 Stripe no respondió."""
+    Si su cuenta ya está verificada, `enlace` viene vacío.   409 sin correo verificado · 503 pagos apagados · 502 Stripe no respondió."""
     uid = usuaria["id"]
     url_regreso, url_expirado = _urls_de_regreso()
 
@@ -164,12 +182,24 @@ def enlace_de_registro(usuaria: dict = Depends(usuaria_vendedora), _c: Configura
     if fila is not None and fila["estado"] == VERIFICADA:
         return {**_respuesta(fila), "enlace": None}
 
+    correo = None
+    if fila is None:
+        with obtener_conexion() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT correo, correo_verificado FROM usuarias WHERE id = %s", (uid,))
+                datos = cur.fetchone()
+        if not datos or not datos["correo"] or not datos["correo_verificado"]:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Para activar tus cobros primero agrega y verifica tu correo en Configuración. "
+                                "Stripe lo necesita para contactarte.")
+        correo = datos["correo"]
+
     try:
         stripe = cliente_stripe()
         if fila is None:
             # La clave de idempotencia evita dos cuentas si la vendedora toca el botón dos veces seguidas.
-            cuenta = stripe.accounts.create(params=parametros_de_cuenta(uid),
-                                            options={"idempotency_key": f"crisalida-cuenta-{uid}"})
+            cuenta = stripe.v2.core.accounts.create(params=parametros_de_cuenta(correo, uid),
+                                                    options={"idempotency_key": f"crisalida-cuenta-{uid}"})
             with obtener_conexion() as conn:
                 try:
                     with conn.cursor() as cur:
@@ -180,16 +210,18 @@ def enlace_de_registro(usuaria: dict = Depends(usuaria_vendedora), _c: Configura
                 except Exception:
                     conn.rollback()
                     raise
-        enlace = stripe.account_links.create(params={
-            "account": fila["stripe_account_id"], "type": "account_onboarding",
-            "return_url": url_regreso, "refresh_url": url_expirado,
+        enlace = stripe.v2.core.account_links.create(params={
+            "account": fila["stripe_account_id"],
+            "use_case": {"type": "account_onboarding",
+                         "account_onboarding": {"return_url": url_regreso, "refresh_url": url_expirado}},
         })
     except HTTPException:
         raise
     except Exception:
         log.exception("Stripe falló al preparar el registro de la usuaria %s", uid)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, MENSAJE_STRIPE)
-    return {**_respuesta(fila), "enlace": enlace["url"], "expira_en": enlace.get("expires_at")}
+    caduca = enlace.get("expires_at")
+    return {**_respuesta(fila), "enlace": enlace["url"], "expira_en": None if caduca is None else str(caduca)}
 
 
 _PAGINA = ("<!doctype html><html lang='es'><head><meta charset='utf-8'>"
