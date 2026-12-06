@@ -23,6 +23,7 @@ from datos_personales import router as datos_personales_router
 from demo import MODO_DEMO, router as demo_router
 from frases import router as frases_router
 from marketplace import router as marketplace_router
+import pagos
 from progreso import router as progreso_router
 from publicaciones import router as publicaciones_router
 from retos import router as retos_router
@@ -57,6 +58,8 @@ app.include_router(reportes_router)        # /reportes, /bloqueos
 app.include_router(cuenta_router)          # /cuenta/estado, /cuenta/suspender, /cuenta/reactivar
 app.include_router(cambio_rol_router)      # /cuenta/rol
 app.include_router(admin_router)           # /admin/retos/... (solo el equipo, con X-Admin-Key)
+app.include_router(pagos.router)           # /pagos/config (Stripe, solo modo de prueba)
+pagos.verificar_al_arrancar()              # deja en el log si los pagos quedaron listos o apagados
 if MODO_DEMO:                              # atajos para la presentación (apagados por defecto)
     app.include_router(demo_router)        # /demo/...
 

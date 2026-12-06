@@ -97,6 +97,7 @@ Algunas variantes útiles:
 | `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
 | `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
+| `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
 
 **En GitHub**, el flujo [`.github/workflows/pruebas.yml`](.github/workflows/pruebas.yml) corre `pytest` solo en cada
@@ -152,6 +153,19 @@ cada entorno**.
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
 | `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...`. Sin ella, o si es más corta, la administración queda apagada (503). Va solo en Render y en el gestor de contraseñas. |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
+| `PAGOS_MODO` | `prueba` | Modo de los pagos con Stripe. Por ahora solo existe `prueba`; con cualquier otro valor los pagos quedan apagados. |
+| `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
+| `STRIPE_PUBLISHABLE_KEY` | vacío | Clave **publicable** de prueba (empieza con `pk_test_`). El servidor se la entrega a la app en `GET /pagos/config`. |
+| `STRIPE_WEBHOOK_SECRET` | vacío | Secreto de firma de los webhooks de Stripe (empieza con `whsec_`). |
+
+### Pagos con Stripe (solo modo de prueba)
+
+Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). Por ahora el servidor solo sabe leer y validar la configuración de Stripe; todavía no cobra nada.
+
+- Las claves se sacan de [dashboard.stripe.com/test/apikeys](https://dashboard.stripe.com/test/apikeys) con el interruptor de **modo de prueba** activo.
+- Si falta una variable o una clave no es de prueba, los pagos quedan **apagados**: `GET /pagos/config` responde 503 y el resto del servidor sigue funcionando. El motivo (sin mostrar la clave) queda en el log al arrancar.
+- Las claves nunca se escriben en los logs ni en las respuestas.
+- Si una clave secreta se pegó en un chat, un correo o un commit, hay que cambiarla en Stripe (*Roll key*) y actualizarla en Render.
 
 ## Administración (solo el equipo)
 
@@ -191,6 +205,7 @@ Antes de desplegar hay que correr `sql/migraciones/019_moderacion_publicaciones.
 | `progreso.py` | Flores, niveles y mascota. |
 | `bienestar.py` | Registros de bienestar emocional (cifrados). |
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
+| `pagos.py` | Configuración de Stripe (modo de prueba) y `GET /pagos/config`. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |

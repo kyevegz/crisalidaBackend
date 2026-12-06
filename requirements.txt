@@ -8,3 +8,4 @@ bcrypt
 PyJWT
 cryptography
 requests
+stripe>=8
