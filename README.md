@@ -157,6 +157,7 @@ cada entorno**.
 | `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
 | `STRIPE_PUBLISHABLE_KEY` | vacío | Clave **publicable** de prueba (empieza con `pk_test_`). El servidor se la entrega a la app en `GET /pagos/config`. |
 | `STRIPE_WEBHOOK_SECRET` | vacío | Secreto de firma de los webhooks de Stripe (empieza con `whsec_`). |
+| `COMISION_PORCENTAJE` | `8` | Comisión de Crisálida sobre el precio, en %. Número de 0 a 100 con hasta 2 decimales; si no es válido los pagos quedan apagados. Cada pago guarda el porcentaje con el que se calculó. |
 
 ### Pagos con Stripe (solo modo de prueba)
 
@@ -189,7 +190,7 @@ curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
      https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
 ```
 
-Antes de desplegar hay que correr `sql/migraciones/019_moderacion_publicaciones.sql` en Neon.
+Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` en Neon (crea la tabla `pagos` y extiende `pedidos`; se puede repetir sin problema).
 
 ## Estructura del proyecto
 
