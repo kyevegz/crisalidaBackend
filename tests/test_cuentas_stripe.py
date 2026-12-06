@@ -98,6 +98,19 @@ def cuenta_v2(estado, acct="acct_prueba1"):
 
 # ---------------------------------------------------------------- Stripe falso
 
+class ObjetoStripe:
+    """Como los objetos del SDK de Stripe: se leen con [..] y to_dict(), pero NO tienen .get ni son diccionarios."""
+
+    def __init__(self, datos):
+        self._datos = datos
+
+    def __getitem__(self, clave):
+        return self._datos[clave]
+
+    def to_dict(self):
+        return self._datos
+
+
 class StripeFalso:
     """Imita `cliente.v2.core.accounts` y `cliente.v2.core.account_links` (API v2 de Stripe)."""
 
@@ -120,19 +133,19 @@ class StripeFalso:
         if self.falla:
             raise RuntimeError("Stripe caído: sk_test_secreto")
         self.creadas.append((params, options))
-        return {"id": self.cuenta["id"]}
+        return ObjetoStripe({"id": self.cuenta["id"]})
 
     def _leer(self, id_, params=None):
         if self.falla:
             raise RuntimeError("Stripe caído")
-        return self.cuenta
+        return ObjetoStripe(self.cuenta)
 
     def _enlace(self, params):
         if self.falla:
             raise RuntimeError("Stripe caído")
         self.enlaces.append(params)
-        return {"url": f"https://accounts.stripe.com/r/acct_prueba1#alu_{len(self.enlaces)}",
-                "expires_at": "2026-12-06T22:00:00.000Z"}
+        return ObjetoStripe({"url": f"https://accounts.stripe.com/r/acct_prueba1#alu_{len(self.enlaces)}",
+                             "expires_at": "2026-12-06T22:00:00.000Z"})
 
 
 @pytest.fixture(autouse=True)
@@ -262,7 +275,8 @@ def test_pendiente_el_webhook_actualiza_y_el_enlace_no_crea_otra_cuenta(mundo):
     assert r.status_code == 200 and r.json()["estado"] == "pendiente"
     assert len(mundo.stripe.creadas) == 1                         # la cuenta es la misma
     assert len(mundo.stripe.enlaces) == 2                         # pero el enlace es nuevo
-    assert mundo.stripe.enlaces[0] != mundo.stripe.enlaces[1] or r.json()["enlace"].endswith("/2")
+    assert mundo.stripe.enlaces[0] == mundo.stripe.enlaces[1]       # se pide con los mismos datos...
+    assert r.json()["enlace"].endswith("alu_2")                     # ...pero Stripe da un enlace NUEVO (el primero era alu_1)
     assert r.json()["puede_recibir_dinero"] is False
 
 

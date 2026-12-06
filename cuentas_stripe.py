@@ -41,6 +41,17 @@ MENSAJE_STRIPE = "No pudimos comunicarnos con Stripe. Inténtalo de nuevo en uno
 
 # ---------------------------------------------------------------- lógica pura
 
+def _como_dict(objeto) -> dict:
+    """Los objetos del SDK de Stripe NO son diccionarios (no tienen .get): se convierten con to_dict().
+    Un diccionario normal (como el de un aviso del webhook) se deja igual."""
+    if objeto is None:
+        return {}
+    if type(objeto) is dict:
+        return objeto
+    a_dict = getattr(objeto, "to_dict", None)
+    return a_dict() if callable(a_dict) else dict(objeto)
+
+
 def _estado_de_capacidad(estado) -> str | None:
     """Estado de una capacidad de Stripe v2 (`status`) → nuestro estado. None si no es un valor conocido."""
     if estado == "active":
@@ -149,8 +160,8 @@ def mi_cuenta(usuaria: dict = Depends(usuaria_vendedora), _c: ConfiguracionPagos
     if fila is None or fila["estado"] == VERIFICADA:
         return _respuesta(fila)
     try:
-        nuevo = estado_de_cuenta(cliente_stripe().v2.core.accounts.retrieve(
-            fila["stripe_account_id"], params={"include": ["configuration.recipient"]}))
+        nuevo = estado_de_cuenta(_como_dict(cliente_stripe().v2.core.accounts.retrieve(
+            fila["stripe_account_id"], params={"include": ["configuration.recipient"]})))
     except Exception:
         log.exception("No se pudo consultar la cuenta de Stripe de la usuaria %s", uid)   # se queda con el estado guardado
         return _respuesta(fila)
@@ -198,8 +209,8 @@ def enlace_de_registro(usuaria: dict = Depends(usuaria_vendedora), _c: Configura
         stripe = cliente_stripe()
         if fila is None:
             # La clave de idempotencia evita dos cuentas si la vendedora toca el botón dos veces seguidas.
-            cuenta = stripe.v2.core.accounts.create(params=parametros_de_cuenta(correo, uid),
-                                                    options={"idempotency_key": f"crisalida-cuenta-{uid}"})
+            cuenta = _como_dict(stripe.v2.core.accounts.create(
+                params=parametros_de_cuenta(correo, uid), options={"idempotency_key": f"crisalida-cuenta-{uid}"}))
             with obtener_conexion() as conn:
                 try:
                     with conn.cursor() as cur:
@@ -210,11 +221,11 @@ def enlace_de_registro(usuaria: dict = Depends(usuaria_vendedora), _c: Configura
                 except Exception:
                     conn.rollback()
                     raise
-        enlace = stripe.v2.core.account_links.create(params={
+        enlace = _como_dict(stripe.v2.core.account_links.create(params={
             "account": fila["stripe_account_id"],
             "use_case": {"type": "account_onboarding",
                          "account_onboarding": {"return_url": url_regreso, "refresh_url": url_expirado}},
-        })
+        }))
     except HTTPException:
         raise
     except Exception:
