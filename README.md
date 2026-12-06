@@ -97,6 +97,7 @@ Algunas variantes útiles:
 | `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
 | `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
+| `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
 
@@ -157,6 +158,7 @@ cada entorno**.
 | `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
 | `STRIPE_PUBLISHABLE_KEY` | vacío | Clave **publicable** de prueba (empieza con `pk_test_`). El servidor se la entrega a la app en `GET /pagos/config`. |
 | `STRIPE_WEBHOOK_SECRET` | vacío | Secreto de firma de los webhooks de Stripe (empieza con `whsec_`). |
+| `STRIPE_WEBHOOK_SECRET_CONNECT` | vacío | Opcional. Secreto (`whsec_...`) del webhook de **cuentas conectadas** (las vendedoras), que en Stripe es distinto al del webhook normal. Si existe, el servidor acepta avisos firmados con cualquiera de los dos. |
 | `COMISION_PORCENTAJE` | `8` | Comisión de Crisálida sobre el precio, en %. Número de 0 a 100 con hasta 2 decimales; si no es válido los pagos quedan apagados. Cada pago guarda el porcentaje con el que se calculó. |
 
 ### Pagos con Stripe (solo modo de prueba)
@@ -166,6 +168,23 @@ Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](htt
 - Las claves se sacan de [dashboard.stripe.com/test/apikeys](https://dashboard.stripe.com/test/apikeys) con el interruptor de **modo de prueba** activo.
 - Si falta una variable o una clave no es de prueba, los pagos quedan **apagados**: `GET /pagos/config` responde 503 y el resto del servidor sigue funcionando. El motivo (sin mostrar la clave) queda en el log al arrancar.
 - Las claves nunca se escriben en los logs ni en las respuestas.
+
+#### Webhook de Stripe (`POST /pagos/webhook`)
+
+Stripe avisa por aquí cuando un pago se confirma, falla o vence; ese aviso es la fuente de verdad, no la pantalla de la app. La ruta no usa sesión de usuaria: la **firma** del aviso (encabezado `Stripe-Signature`, con `STRIPE_WEBHOOK_SECRET`) es la autenticación.
+
+| Respuesta | Cuándo |
+|---|---|
+| `200` | Aviso recibido (también si ya se había procesado, o si es de un tipo que todavía no se usa). |
+| `400` | La firma es inválida o tiene más de 5 minutos, o el evento no es válido. |
+| `500` | Falló al procesarlo: no queda nada guardado y Stripe lo reintenta solo. |
+| `503` | Los pagos están apagados (falta configuración). |
+
+- Cada evento trae un id único; se guarda en la tabla `eventos_stripe` (migración `021`) para no procesar el mismo aviso dos veces. **No se guarda el contenido** del evento, solo su id, su tipo y cuándo llegó.
+- Los eventos de modo real se ignoran mientras los pagos estén en modo de prueba.
+- Cada tipo de evento (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.requires_action`, `charge.refunded`, `charge.dispute.created` y `account.updated`) se conecta a su manejador en el diccionario `MANEJADORES` de `webhook_stripe.py`. Por ahora todos solo dejan constancia en el log; cada issue de pagos agrega el suyo.
+- **Para probarlo en tu computadora:** instala la [CLI de Stripe](https://docs.stripe.com/stripe-cli), inicia sesión con `stripe login` y corre `stripe listen --forward-to localhost:8000/pagos/webhook`. Imprime un secreto `whsec_...`: ponlo en tu `.env` como `STRIPE_WEBHOOK_SECRET`. Con `stripe trigger payment_intent.succeeded` mandas un aviso de prueba.
+- **En Render:** en el panel de Stripe (modo de prueba) → *Developers → Webhooks* se agrega un endpoint con `https://<tu-servicio>.onrender.com/pagos/webhook` y los seis eventos de arriba; su *Signing secret* va en Render como `STRIPE_WEBHOOK_SECRET`.
 - Si una clave secreta se pegó en un chat, un correo o un commit, hay que cambiarla en Stripe (*Roll key*) y actualizarla en Render.
 
 ## Administración (solo el equipo)
@@ -190,7 +209,7 @@ curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
      https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
 ```
 
-Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` en Neon (crea la tabla `pagos` y extiende `pedidos`; se puede repetir sin problema).
+Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`) y `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) en Neon. Las dos se pueden repetir sin problema.
 
 ## Estructura del proyecto
 
@@ -207,6 +226,7 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` en Neon (crea 
 | `bienestar.py` | Registros de bienestar emocional (cifrados). |
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
 | `pagos.py` | Configuración de Stripe (modo de prueba) y `GET /pagos/config`. |
+| `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
