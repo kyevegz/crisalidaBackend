@@ -130,6 +130,12 @@ class CursorFalso:
             self.fila = {"id": gid}
         elif sql == norm(compras.SQL_GUARDAR_INTENTO):
             t["pagos"][params[1]]["stripe_payment_intent_id"] = params[0]
+        elif sql == norm(compras.SQL_ESTADO_DE_COMPRA):
+            for pa in t["pagos"].values():
+                pe = t["pedidos"][pa["pedido_id"]]
+                if pe["id"] == params[0] and pe["compradora_id"] == params[1]:
+                    self.fila = {"pedido_id": pe["id"], "pedido_estado": pe["estado"], "pago_estado": pa["estado"],
+                                 "total_centavos": pa["total_centavos"]}
         elif sql == norm(compras.SQL_PEDIDO_DE_COMPRADORA):
             for pa in t["pagos"].values():
                 pe = t["pedidos"][pa["pedido_id"]]
@@ -426,6 +432,33 @@ def test_si_stripe_no_puede_cancelar_el_pedido_sigue_pendiente(mundo):
     mundo.stripe.falla = True
     assert mundo.cliente.post(f"/pagos/compras/{pedido_id}/cancelar").status_code == 409
     assert unico(mundo.base.pedidos)["estado"] == "pendiente"
+
+
+# ---------------------------------------------------------------- consultar el estado de una compra
+
+def test_el_estado_de_la_compra_solo_dice_pagado_cuando_el_servidor_lo_confirma(mundo):
+    pedido_id = comprar(mundo).json()["pedido_id"]
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.status_code == 200
+    assert r.json() == {"pedido_id": pedido_id, "estado": "pendiente", "pago_estado": "pendiente",
+                        "total_centavos": 27000, "pagado": False}         # la hoja se cerró, pero Stripe aún no avisó
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn"))
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.json()["pagado"] is True and r.json()["estado"] == "entregado" and r.json()["pago_estado"] == "pagado"
+
+
+def test_el_estado_de_un_pago_rechazado_no_es_pagado(mundo):
+    pedido_id = comprar(mundo).json()["pedido_id"]
+    procesar(mundo, compras.pago_fallido, aviso("payment_intent.payment_failed"))
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.json()["pagado"] is False and r.json()["estado"] == "fallido"
+
+
+def test_no_se_puede_ver_el_estado_de_la_compra_de_otra_compradora(mundo):
+    pedido_id = comprar(mundo).json()["pedido_id"]
+    mundo.sesion["id"] = "99999999-9999-9999-9999-999999999999"
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").status_code == 404
+    assert mundo.cliente.get(f"/pagos/compras/{uuid.uuid4()}").status_code == 404
 
 
 # ---------------------------------------------------------------- reintentos e idempotencia

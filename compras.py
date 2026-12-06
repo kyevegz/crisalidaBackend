@@ -14,6 +14,8 @@ Reintentos: la misma clave devuelve el mismo pedido y NO cobra otra vez (ni aqu�
 Una publicación nunca queda bloqueada por un pago que falla o que no se completa: comprar no aparta nada, y los pagos
 que nadie completa se cancelan solos pasadas `HORAS_PARA_ABANDONAR` horas (o al tocar «cancelar» en la app).
 
+Rutas: POST /pagos/compras · GET /pagos/compras/{pedido_id} (estado) · POST /pagos/compras/{pedido_id}/cancelar
+
 Estados que usa este módulo (ver sql/migraciones/020_pagos.sql)
   pedido: pendiente → entregado (pago confirmado) · fallido (rechazado) · cancelado (no se completó o se canceló)
   pago:   pendiente → pagado · fallido · vencido (no se completó)
@@ -66,6 +68,9 @@ SQL_PEDIDO_DE_COMPRADORA = """SELECT pe.id AS pedido_id, pe.estado AS pedido_est
                                 FROM pedidos pe JOIN pagos pa ON pa.pedido_id = pe.id
                                WHERE pe.id::text = %s AND pe.compradora_id = %s
                                  FOR UPDATE OF pe, pa"""
+SQL_ESTADO_DE_COMPRA = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado, pa.estado AS pago_estado, pa.total_centavos
+                            FROM pedidos pe JOIN pagos pa ON pa.pedido_id = pe.id
+                           WHERE pe.id::text = %s AND pe.compradora_id = %s"""
 SQL_PAGO_POR_INTENTO = """SELECT id, pedido_id, estado, total_centavos FROM pagos
                            WHERE stripe_payment_intent_id = %s FOR UPDATE"""
 SQL_PAGO_PAGADO = "UPDATE pagos SET estado = 'pagado', pagado_en = now(), stripe_charge_id = %s WHERE id = %s"
@@ -171,6 +176,26 @@ def comprar(
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, MENSAJE_STRIPE)
         respuesta = previa
     return _con_secreto(respuesta, secreto)
+
+
+@router.get("/pagos/compras/{pedido_id}")
+def estado_de_compra(pedido_id: str, usuaria: dict = Depends(usuaria_compradora)):
+    """En qué va una compra de la compradora. La app lo consulta después de cerrar la hoja de pago: el resultado se
+    muestra cuando el SERVIDOR confirma el pago (`pagado` = true), no cuando la hoja se cierra.
+    `estado` es el del pedido: pendiente · entregado (pago confirmado) · fallido · cancelado · completado..."""
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(SQL_ESTADO_DE_COMPRA, (pedido_id, usuaria["id"]))
+            fila = cur.fetchone()
+    if fila is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pedido no encontrado")
+    return {
+        "pedido_id": str(fila["pedido_id"]),
+        "estado": fila["pedido_estado"],
+        "pago_estado": fila["pago_estado"],
+        "total_centavos": fila["total_centavos"],
+        "pagado": fila["pedido_estado"] in ("entregado", "completado"),
+    }
 
 
 @router.post("/pagos/compras/{pedido_id}/cancelar")
