@@ -28,6 +28,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
 from db import obtener_conexion
+from cuentas_stripe import manejar_account_updated
 from pagos import configuracion_o_503
 
 log = logging.getLogger("crisalida.pagos.webhook")
@@ -83,7 +84,7 @@ MANEJADORES = {
     "payment_intent.requires_action": _pendiente,     # falta un paso de la compradora, p. ej. 3D Secure (13.7a)
     "charge.refunded": _pendiente,                    # reembolso hecho (13.10a)
     "charge.dispute.created": _pendiente,             # la compradora disputó el cargo con su banco (13.10a)
-    "account.updated": _pendiente,                    # una vendedora avanzó en su verificación (13.5a)
+    "account.updated": manejar_account_updated,       # una vendedora avanzó en su verificación (13.5a)
 }
 
 

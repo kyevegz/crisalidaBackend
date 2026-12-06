@@ -39,6 +39,7 @@ Córrelas en este orden, completas, en el editor SQL de Neon (o con `psql`):
 | 019 | `019_moderacion_publicaciones.sql` | Motivo de rechazo y fecha de revisión de las publicaciones, e índice de las que esperan revisión (se puede repetir sin problema) |
 | 020 | `020_pagos.sql` | Pagos con Stripe: extiende `pedidos` (compradora real, vendedora, publicación **o** reto, estados nuevos) y crea la tabla `pagos` con los montos en centavos. **Correr antes de desplegar** (se puede repetir sin problema; no cambia los pedidos que ya existen) |
 | 021 | `021_eventos_stripe.sql` | Tabla `eventos_stripe`: guarda el id de cada aviso (webhook) de Stripe ya procesado para no procesarlo dos veces; no guarda su contenido. **Correr antes de desplegar** (se puede repetir sin problema) |
+| 022 | `022_cuentas_stripe.sql` | Tabla `cuentas_stripe`: el id de la cuenta de Stripe de cada vendedora y el estado de su verificación (`sin_verificar`, `pendiente`, `verificada`). No guarda datos de identidad. **Correr antes de desplegar** (se puede repetir sin problema) |
 
 ### Estados de pedidos y pagos (020)
 

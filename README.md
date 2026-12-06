@@ -101,6 +101,7 @@ Algunas variantes útiles:
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
+| `test_cuentas_stripe.py` | Cuentas de vendedoras: sin cuenta, pendiente y verificada, el aviso `account.updated`, que a Stripe solo se mande lo mínimo y los permisos. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
 
 **En GitHub**, el flujo [`.github/workflows/pruebas.yml`](.github/workflows/pruebas.yml) corre `pytest` solo en cada
@@ -162,6 +163,7 @@ cada entorno**.
 | `STRIPE_WEBHOOK_SECRET` | vacío | Secreto de firma de los webhooks de Stripe (empieza con `whsec_`). |
 | `STRIPE_WEBHOOK_SECRET_CONNECT` | vacío | Opcional. Secreto (`whsec_...`) del webhook de **cuentas conectadas** (las vendedoras), que en Stripe es distinto al del webhook normal. Si existe, el servidor acepta avisos firmados con cualquiera de los dos. |
 | `COMISION_PORCENTAJE` | `8` | Comisión de Crisálida sobre el precio, en %. Número de 0 a 100 con hasta 2 decimales; si no es válido los pagos quedan apagados. Cada pago guarda el porcentaje con el que se calculó. |
+| `PAGOS_URL_BASE` | vacío | URL pública del servidor, con `https://` (p. ej. `https://crisalidabackend.onrender.com`). Stripe regresa a la vendedora a `<URL>/pagos/cuenta/regreso` al terminar su registro. Sin ella no se pueden crear enlaces de registro (503). |
 
 ### Pagos con Stripe (solo modo de prueba)
 
@@ -225,7 +227,28 @@ curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
      https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
 ```
 
-Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`) y `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) en Neon. Las dos se pueden repetir sin problema.
+#### Cuentas de vendedoras (Stripe Connect)
+
+Para recibir dinero, cada vendedora se verifica con Stripe. **Crisálida no ve ni guarda sus datos de identidad ni bancarios**: Stripe los pide en su propia página y aquí solo se guarda el id de su cuenta y el estado (tabla `cuentas_stripe`).
+
+| Estado | Significa |
+|---|---|
+| `sin_verificar` | Tiene cuenta pero no ha terminado de dar sus datos. |
+| `pendiente` | Ya los dio y Stripe los revisa (o pide algo más). |
+| `verificada` | Stripe habilitó las transferencias: ya se le puede mandar dinero. |
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `GET /pagos/cuenta` | Vendedora | Su estado. Si no está verificada, lo consulta a Stripe en el momento. |
+| `POST /pagos/cuenta/enlace` | Vendedora | Crea su cuenta si no la tiene y devuelve un enlace **nuevo** al registro de Stripe (sirve una vez y caduca). Con la cuenta verificada devuelve `enlace: null`. |
+| `GET /pagos/cuenta/regreso`, `/pagos/cuenta/expirado` | Pública | Páginas a las que Stripe regresa a la vendedora. No llevan datos. |
+
+- El estado se mantiene con el aviso `account.updated` del webhook. Un aviso más viejo que el último aplicado no lo pisa.
+- Una vendedora **sin cuenta verificada sí puede publicar**; lo que no se puede es transferirle dinero. El issue 13.9 debe usar `cuentas_stripe.cuenta_verificada(cur, usuaria_id)`: devuelve el id de Stripe si está verificada y `None` si no.
+- Necesita la variable `PAGOS_URL_BASE` (ver arriba). Para recibir `account.updated` de cuentas conectadas, el endpoint del webhook en Stripe debe escuchar también **eventos de cuentas conectadas** (ver `STRIPE_WEBHOOK_SECRET_CONNECT`).
+- Para probar: con `stripe listen` corriendo, una vendedora de prueba pide su enlace, abre la página de Stripe y usa los datos de prueba que Stripe indica ahí (nunca datos reales).
+
+Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`), `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) y `sql/migraciones/022_cuentas_stripe.sql` (tabla `cuentas_stripe`) en Neon. Las tres se pueden repetir sin problema.
 
 ## Estructura del proyecto
 
@@ -244,6 +267,7 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `pagos.py` | Configuración de Stripe (modo de prueba), `GET /pagos/config` y `GET /pagos/desglose/{publicacion_id}`. |
 | `calculo_pagos.py` | El cálculo de la comisión, el total y los métodos de pago disponibles (una sola función que usan el servidor y la app). No usa base de datos ni Stripe. |
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
+| `cuentas_stripe.py` | Cuentas de vendedoras en Stripe Connect: crea su cuenta, le da el enlace de registro y guarda si ya quedó verificada. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
