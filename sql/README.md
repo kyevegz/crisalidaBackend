@@ -41,6 +41,7 @@ Córrelas en este orden, completas, en el editor SQL de Neon (o con `psql`):
 | 021 | `021_eventos_stripe.sql` | Tabla `eventos_stripe`: guarda el id de cada aviso (webhook) de Stripe ya procesado para no procesarlo dos veces; no guarda su contenido. **Correr antes de desplegar** (se puede repetir sin problema) |
 | 022 | `022_cuentas_stripe.sql` | Tabla `cuentas_stripe`: el id de la cuenta de Stripe de cada vendedora y el estado de su verificación (`sin_verificar`, `pendiente`, `verificada`). No guarda datos de identidad. **Correr antes de desplegar** (se puede repetir sin problema) |
 | 023 | `023_liberacion_de_pagos.sql` | Columnas de `pagos` para el pago a la vendedora: `reembolso_en_curso` (mientras sea verdadera no se transfiere), `aviso_cuenta_en` y `liberacion_revisada_en`. **Correr antes de desplegar** (se puede repetir sin problema) |
+| 024 | `024_reembolsos.sql` | Tabla `reembolsos` (la solicitud de la compradora y su resolución) y tabla `descuentos_vendedora` (lo que una vendedora debe por un reembolso y se descuenta de sus siguientes pagos). **Correr antes de desplegar** (se puede repetir sin problema) |
 
 ### Estados de pedidos y pagos (020)
 

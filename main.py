@@ -27,6 +27,7 @@ import compras
 import cuentas_stripe
 import liberacion
 import pagos
+import reembolsos
 import webhook_stripe
 from progreso import router as progreso_router
 from publicaciones import router as publicaciones_router
@@ -66,6 +67,8 @@ app.include_router(pagos.router)           # /pagos/config (Stripe, solo modo de
 app.include_router(webhook_stripe.router)  # POST /pagos/webhook (avisos de Stripe, con firma)
 app.include_router(compras.router)         # POST /pagos/compras (compra con tarjeta)
 app.include_router(cuentas_stripe.router)  # /pagos/cuenta (cuentas de vendedoras en Stripe Connect)
+app.include_router(reembolsos.router)       # /pagos/compras/{id}/reembolso (la compradora pide su reembolso)
+app.include_router(reembolsos.router_admin) # /admin/reembolsos (solo el equipo, con X-Admin-Key)
 app.include_router(liberacion.router)      # POST /pagos/liberar (pago a las vendedoras; solo el equipo, con X-Admin-Key)
 pagos.verificar_al_arrancar()              # deja en el log si los pagos quedaron listos o apagados
 if MODO_DEMO:                              # atajos para la presentación (apagados por defecto)
