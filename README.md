@@ -102,6 +102,7 @@ Algunas variantes útiles:
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_liberacion.py` | El pago a la vendedora (13.9) con fechas simuladas: antes y después del plazo, reembolso en curso, vendedora sin verificar, nueva y con historial, que no se pague dos veces y la ruta protegida. |
 | `test_reembolsos.py` | Reembolsos (13.10a): la solicitud (plazos, OXXO, repetida), la aprobación de cada caso (arrepentimiento, falla de la vendedora, dinero ya transferido, sin saldo), reintentos y la ruta protegida del equipo. |
+| `test_entregas.py` | La entrega del trabajo en retos (13.11a): con texto, con archivo, sin nada, tipos y tamaño, una persona ajena, el reenvío tras un rechazo y la descarga sin caché. Usa la base falsa. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_compras.py` | Compra con tarjeta, OXXO y transferencia: pago exitoso, tarjeta rechazada, pedido pendiente / pagado / vencido, OXXO fuera de rango, nombre y correo que no se guardan, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
 | `test_cuentas_stripe.py` | Cuentas de vendedoras: sin cuenta, pendiente y verificada, el aviso `account.updated`, que a Stripe solo se mande lo mínimo y los permisos. Usa un Stripe falso. |
@@ -333,6 +334,25 @@ La compradora pide el reembolso desde su pedido y **una administradora lo aprueb
 
 Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`), `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) `sql/migraciones/022_cuentas_stripe.sql` (tabla `cuentas_stripe`) `sql/migraciones/023_liberacion_de_pagos.sql` (columnas para el pago a la vendedora) y `sql/migraciones/024_reembolsos.sql` (tablas de reembolsos y de descuentos a vendedoras) en Neon. Todas se pueden repetir sin problema.
 
+## Entrega del trabajo en retos (issue 13.11a)
+
+La vendedora que tomó un reto entrega **un texto y/o un archivo**; quien publicó el reto los ve y los acepta o los rechaza. Código: `entregas_retos.py` (y `entregar` en `retos.py`). Validar y rechazar siguen donde estaban (`retos_publicados.py`, 7.4).
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /retos/aceptaciones/{id}/entregar` | Vendedora que tomó el reto | Cuerpo: `{"texto": "opcional, hasta 2,000 letras", "archivo": {"nombre": "tickets.xlsx", "contenido": "<base64>"}}`. Debe traer al menos uno. Responde `{"estado": "entregado", "numero": 1}`. Acepta `Idempotency-Key` (UUID). `422` si no trae nada o el archivo no sirve; `413` si pesa más de 2 MB; `404` si el reto no es suyo o ya está entregado. |
+| `GET /retos/aceptaciones/{id}/entrega` | La vendedora de esa entrega **o** quien publicó el reto | La última entrega: `texto`, `archivo` (nombre, tipo, peso y la `ruta` para bajarlo), `numero`, y cómo va (`estado`, `motivo_rechazo`, `rechazos`). El contenido del archivo **no** viene aquí. Para cualquier otra persona, `404`. |
+| `GET /retos/aceptaciones/{id}/entrega/archivo` | Las mismas dos personas | Descarga el archivo. Siempre como descarga (`Content-Disposition: attachment`), con `X-Content-Type-Options: nosniff` y `Cache-Control: private, no-store`. |
+
+- **Tipos permitidos:** PDF, JPG, PNG, WebP, Word (`.docx`), Excel (`.xlsx`), CSV y TXT. Se revisan los **bytes**, no el nombre ni lo que diga la petición: un `.exe` con nombre de PDF se rechaza, y un `.xlsx`/`.docx` debe ser un zip con su parte principal. El tipo que se guarda sale del contenido. Máximo **2 MB** por archivo (en base64 la petición pesa ≈2.7 MB).
+- **Sin URL pública:** el archivo vive en la base de datos (`reto_entregas.archivo_datos`) y solo se baja con sesión por la ruta de arriba; no hay un enlace que se pueda compartir.
+- **Rechazo y reenvío:** al rechazar, la aceptación vuelve a `aceptado` (con `rechazos + 1` y el motivo) y la vendedora vuelve a entregar: se guarda una entrega **nueva** (`numero` 2, 3...) y las anteriores se conservan. La app siempre muestra la última.
+- **Sin entrega no hay «entregado»:** lo exige la ruta y también la base (un disparador de `025` impide pasar a `entregado` sin una entrega del intento actual, venga de donde venga el `UPDATE`).
+- **Cambio para la app:** `entregar` antes no llevaba cuerpo; ahora sin texto ni archivo responde `422`. La app nueva (13.11b) ya lo manda; una versión vieja de la app no podrá entregar hasta actualizarse.
+- **Pendiente a propósito:** no se avisa por correo a quien publicó que ya hay una entrega, y las entregas no se borran solas con el tiempo.
+- **Configuración (una vez):** correr `sql/migraciones/025_entregas_de_retos.sql` en Neon. No hay variables nuevas.
+- **Para probarlo:** con una vendedora que haya aceptado un reto, `POST .../entregar` con `{"texto": "listo"}` (o con un archivo en base64: `base64 -w0 tickets.xlsx`); luego `GET .../entrega` con la sesión de quien publicó el reto, y rechaza o valida desde la app o con `/validar` y `/rechazar`.
+
 ## Estructura del proyecto
 
 | Archivo | Qué contiene |
@@ -354,7 +374,8 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
 | `compras.py` | Compra con tarjeta, OXXO o transferencia: crea el pedido, el pago y el cobro de Stripe (o la ficha); consultar y cancelar una compra; vencimiento de fichas; y los manejadores del webhook que confirman, rechazan, cancelan o vencen el pago. |
 | `cuentas_stripe.py` | Cuentas de vendedoras en Stripe Connect: crea su cuenta, le da el enlace de registro y guarda si ya quedó verificada. |
-| `retos.py` | Retos y entregas. |
+| `retos.py` | Retos: tablero, aceptar, entregar y abandonar. |
+| `entregas_retos.py` | La entrega del trabajo en un reto (13.11a): revisa el texto y el archivo, los guarda y deja verlos (y bajar el archivo) solo a las dos personas del reto. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |

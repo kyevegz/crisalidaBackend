@@ -1,14 +1,15 @@
-"""Microrretos: tablero, aceptar, entregar y abandonar.
+"""Microrretos: tablero, aceptar, entregar (con texto y/o archivo, 13.11a) y abandonar.
 Quién publicó (issue 7.7): cada reto trae SOLO el seudónimo (contratista) y el avatar (contratista_avatar) de quien lo
 publicó. Nunca su correo ni su nombre real. Los retos de demo (sin cuenta) traen el nombre público del contratista y
 sin avatar.
 Validar un reto lo hace el contratista (todavía sin login): en la demo se simula con SQL o con /demo."""
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from psycopg2 import errors as pg_errors
 
 from db import obtener_conexion
+from entregas_retos import MAX_CUERPO_BYTES, ErrorDeEntrega, guardar_entrega, revisar_entrega
 from dependencias import usuaria_modo_normal, usuaria_vendedora
 from idempotencia import clave_idempotencia, guardar_respuesta, reservar
 
@@ -177,9 +178,21 @@ def aceptar(reto_id: str, usuaria: dict = Depends(usuaria_vendedora)):
 
 
 @router.post("/aceptaciones/{aceptacion_id}/entregar")
-def entregar(aceptacion_id: str, response: Response, usuaria: dict = Depends(usuaria_vendedora),
-             clave: str | None = Depends(clave_idempotencia)):
-    """Entrega un reto. Con Idempotency-Key, un reenvío devuelve lo mismo en lugar de un 404."""
+async def entregar(aceptacion_id: str, request: Request, response: Response, usuaria: dict = Depends(usuaria_vendedora),
+                   clave: str | None = Depends(clave_idempotencia)):
+    """Entrega un reto (13.11a): lleva un texto y/o un archivo (ver entregas_retos.py). Sin ninguno de los dos, 422 y el reto
+    sigue en curso. Con Idempotency-Key, un reenvío devuelve lo mismo en lugar de un 404.
+    Cuerpo: {"texto": "opcional", "archivo": {"nombre": "tickets.xlsx", "contenido": "<base64>"}}"""
+    declarado = request.headers.get("content-length")
+    if declarado and declarado.isdigit() and int(declarado) > MAX_CUERPO_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "La entrega pesa demasiado (máximo 2 MB por archivo)")
+    cuerpo = await request.body()
+    if len(cuerpo) > MAX_CUERPO_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "La entrega pesa demasiado (máximo 2 MB por archivo)")
+    try:
+        texto, archivo = revisar_entrega(cuerpo)       # antes de tocar la base: si no sirve, no se reserva ni la clave
+    except ErrorDeEntrega as e:
+        raise HTTPException(e.codigo, e.mensaje)
     with obtener_conexion() as conn:
         try:
             with conn.cursor() as cur:
@@ -189,25 +202,23 @@ def entregar(aceptacion_id: str, response: Response, usuaria: dict = Depends(usu
                         conn.commit()
                         response.headers["Idempotent-Replay"] = "true"
                         return previo
-                cur.execute(
-                    """UPDATE reto_aceptaciones SET estado = 'entregado', entregado_en = now(), motivo_rechazo = NULL
-                        WHERE id::text = %s AND usuaria_id = %s AND estado = 'aceptado' RETURNING id""",
-                    (aceptacion_id, usuaria["id"]),
-                )
-                ok = cur.fetchone()
-                if ok is not None and clave:
-                    guardar_respuesta(cur, usuaria["id"], clave, {"estado": "entregado"})
+                guardada = guardar_entrega(cur, aceptacion_id, usuaria["id"], texto, archivo)
+                respuesta = None
+                if guardada is not None:
+                    respuesta = {"estado": "entregado", "numero": guardada["numero"]}
+                    if clave:
+                        guardar_respuesta(cur, usuaria["id"], clave, respuesta)
             # si no se encontró, rollback: la clave NO se queda reservada y el reintento puede volver a intentar
-            if ok is None:
+            if guardada is None:
                 conn.rollback()
             else:
                 conn.commit()
         except Exception:
             conn.rollback()
             raise
-    if ok is None:
+    if respuesta is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos ese reto en curso")
-    return {"estado": "entregado"}
+    return respuesta
 
 
 @router.post("/aceptaciones/{aceptacion_id}/abandonar")
