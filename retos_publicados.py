@@ -61,6 +61,7 @@ from db import obtener_conexion
 from dependencias import usuaria_compradora
 from filtros_retos import explicar, motivos
 from idempotencia import clave_idempotencia, guardar_respuesta, reservar
+from calculo_pagos import MONEDA, centavos_de_pesos, desglose
 from pagos import configuracion_o_503
 
 log = logging.getLogger("crisalida.retos")
@@ -277,7 +278,7 @@ SELECT r.id AS reto_id, r.titulo, r.descripcion, r.compensacion, r.fecha_limite,
                     'aceptacion_id', a.id, 'estado', a.estado, 'seudonimo', u.seudonimo, 'avatar', u.avatar,
                     'aceptado_en', a.aceptado_en, 'entregado_en', a.entregado_en, 'validado_en', a.validado_en,
                     'motivo_rechazo', a.motivo_rechazo, 'rechazos', a.rechazos,
-                    'cobro', (SELECT pe.estado FROM pedidos pe WHERE pe.reto_id = r.id AND a.estado = 'entregado'
+                    'cobro', (SELECT pe.estado FROM pedidos pe WHERE pe.reto_id = r.id AND a.estado IN ('entregado', 'validado')
                                ORDER BY pe.creado_en DESC LIMIT 1))
                     ORDER BY a.aceptado_en DESC)
                    FROM reto_aceptaciones a JOIN usuarias u ON u.id = a.usuaria_id
@@ -346,6 +347,34 @@ SELECT a.id, a.estado, a.usuaria_id, r.titulo, r.id AS reto_id, r.compensacion
   FROM reto_aceptaciones a JOIN retos r ON r.id = a.reto_id
  WHERE a.id::text = %s AND r.publicado_por = %s
    FOR UPDATE OF a"""
+
+
+_SQL_COMPENSACION_DE_MI_ENTREGA = """
+SELECT r.compensacion
+  FROM reto_aceptaciones a JOIN retos r ON r.id = a.reto_id
+ WHERE a.id::text = %s AND r.publicado_por = %s"""
+
+
+@router.get("/aceptaciones/{aceptacion_id}/desglose")
+def desglose_de_la_entrega(aceptacion_id: str, usuaria: dict = Depends(usuaria_compradora),
+                           configuracion=Depends(configuracion_o_503)):
+    """Lo que pagaría quien publicó el reto al validar esta entrega (issue 13.13b): recompensa, comisión y total, en centavos,
+    y los métodos de pago que puede usar. Sale de calculo_pagos.desglose, igual que GET /pagos/desglose: la app solo lo muestra.
+    Un reto sin recompensa devuelve todo en 0 y sin métodos (validar no cobra). 404 si la entrega no es de un reto suyo."""
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(_SQL_COMPENSACION_DE_MI_ENTREGA, (aceptacion_id, usuaria["id"]))
+            fila = cur.fetchone()
+    if fila is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos esa entrega")
+    centavos = centavos_de_pesos(fila["compensacion"]) if fila["compensacion"] is not None else 0
+    if centavos <= 0:
+        return {"aceptacion_id": aceptacion_id, "moneda": MONEDA, "precio_centavos": 0, "comision_centavos": 0,
+                "comision_porcentaje": float(configuracion.comision_porcentaje), "total_centavos": 0, "metodos": []}
+    d = desglose(centavos, configuracion.comision_porcentaje)
+    return {"aceptacion_id": aceptacion_id, "moneda": MONEDA, "precio_centavos": d.precio_centavos,
+            "comision_centavos": d.comision_centavos, "comision_porcentaje": float(d.comision_porcentaje),
+            "total_centavos": d.total_centavos, "metodos": list(d.metodos)}
 
 
 def _flores_de(cur, aceptacion_id) -> int:

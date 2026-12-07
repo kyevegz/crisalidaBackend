@@ -79,6 +79,10 @@ class CursorR(CursorFalso):
                 r = t["retos"][a["reto_id"]]
                 self.fila = {"id": a["id"], "estado": a["estado"], "usuaria_id": a["usuaria_id"], "titulo": r["titulo"],
                              "reto_id": a["reto_id"], "compensacion": r["compensacion"]}
+        elif n == norm(rp._SQL_COMPENSACION_DE_MI_ENTREGA):
+            a = t["aceptaciones"].get(p[0])
+            if a and t["retos"][a["reto_id"]]["publicado_por"] == p[1]:
+                self.fila = {"compensacion": t["retos"][a["reto_id"]]["compensacion"]}
         elif n.startswith("UPDATE reto_aceptaciones SET estado = 'validado' WHERE id"):
             self._validar(t, t["aceptaciones"][p[0]])
         elif n == norm(cobro_retos.SQL_VALIDAR_POR_PAGO):
@@ -541,3 +545,33 @@ def test_un_pago_de_reto_en_oxxo_no_se_puede_reembolsar(mundo):
     pagado(mundo)
     pedido = unico(mundo.base.pedidos)["id"]
     assert mundo.c.post(f"/pagos/compras/{pedido}/reembolso", json={"motivo": "arrepentimiento"}).status_code == 409
+
+
+# ---------------------------------------------------------------- desglose y estado del pago (13.13b)
+
+RUTA_DESGLOSE = f"/retos/aceptaciones/{ACEPT}/desglose"
+
+
+def test_el_desglose_de_la_entrega_trae_recompensa_comision_y_total(mundo):
+    r = mundo.c.get(RUTA_DESGLOSE)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert (d["precio_centavos"], d["comision_centavos"], d["total_centavos"]) == (15000, 1200, TOTAL)
+    assert d["comision_porcentaje"] == 8.0 and d["moneda"] == "MXN"
+    assert "tarjeta" in d["metodos"] and "oxxo" in d["metodos"]
+
+
+def test_el_desglose_de_un_reto_sin_recompensa_es_cero_y_sin_metodos(mundo):
+    mundo.base.estado["retos"][RETO]["compensacion"] = Decimal("0")
+    d = mundo.c.get(RUTA_DESGLOSE).json()
+    assert (d["precio_centavos"], d["comision_centavos"], d["total_centavos"], d["metodos"]) == (0, 0, 0, [])
+
+
+def test_solo_quien_publico_el_reto_ve_el_desglose(mundo):
+    mundo.sesion["id"] = OTRA
+    assert mundo.c.get(RUTA_DESGLOSE).status_code == 404
+
+
+def test_el_desglose_no_crea_ningun_cobro(mundo):
+    mundo.c.get(RUTA_DESGLOSE)
+    assert mundo.base.estado["pedidos"] == {} and mundo.base.estado["pagos"] == {}
