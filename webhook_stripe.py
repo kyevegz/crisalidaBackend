@@ -83,7 +83,7 @@ MANEJADORES = {
     "payment_intent.succeeded": pago_confirmado,      # pago confirmado (13.7a)
     "payment_intent.payment_failed": pago_fallido,    # pago rechazado (13.7a)
     "payment_intent.canceled": pago_cancelado,        # cobro cancelado sin pagarse (13.7a)
-    "payment_intent.requires_action": _pendiente,     # falta un paso de la compradora, p. ej. 3D Secure (13.7a)
+    "payment_intent.requires_action": _pendiente,     # falta un paso de la compradora: 3D Secure, o ficha de OXXO / transferencia emitida (solo constancia)
     "charge.refunded": _pendiente,                    # reembolso hecho (13.10a)
     "charge.dispute.created": _pendiente,             # la compradora disputó el cargo con su banco (13.10a)
     "account.updated": manejar_account_updated,       # una vendedora avanzó en su verificación (13.5a)
