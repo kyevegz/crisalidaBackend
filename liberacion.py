@@ -67,8 +67,8 @@ SQL_VENTAS_CON_HISTORIAL = """SELECT count(*) AS ventas FROM pedidos pe JOIN pag
 
 _LISTO_PARA_LIBERAR = """pa.estado = 'pagado' AND pa.retenido_hasta <= %s AND NOT pa.reembolso_en_curso
                          AND pa.stripe_transfer_id IS NULL AND pe.estado = 'entregado'
-                         AND pe.publicacion_id IS NOT NULL AND pe.vendedora_id IS NOT NULL"""
-# Los pedidos de retos (sin publicación) no se liberan aquí: se pagan al validar la entrega (issue 13.11).
+                         AND pe.vendedora_id IS NOT NULL"""
+# Entran los pedidos de publicaciones y los de retos (13.13a): un reto se cobra al validar la entrega y se paga con las mismas reglas.
 SQL_POR_LIBERAR = ("""SELECT pa.id FROM pagos pa JOIN pedidos pe ON pe.id = pa.pedido_id
                        WHERE """ + _LISTO_PARA_LIBERAR + """
                        ORDER BY pa.liberacion_revisada_en NULLS FIRST, pa.retenido_hasta LIMIT %s""")

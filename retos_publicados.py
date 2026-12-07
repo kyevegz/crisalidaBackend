@@ -25,7 +25,10 @@ Validar o rechazar entregas (issue 7.4)
   entrega "no existe": 404). Solo se puede revisar una entrega en estado 'entregado'.
 - Validar: la aceptación pasa a 'validado' y la BD (triggers) da las flores a quien hizo el reto UNA sola vez
   (índice único por aceptación) y marca el reto como 'completado'. Repetir la petición (con o sin Idempotency-Key)
-  no da flores otra vez ni falla. No se mueve dinero: la recompensa en pesos se arregla fuera de la app.
+  no da flores otra vez ni falla. Un reto SIN recompensa se valida así, sin dinero.
+- Reto CON recompensa (issue 13.13a, ver cobro_retos.py): validar crea el cobro (precio + comisión de Crisálida, a cargo de quien
+  publicó) y la entrega pasa a 'validado' —con sus flores— cuando Stripe confirma el pago. Si el pago falla queda pendiente de
+  pago y se avisa a quien publicó. Rechazar nunca cobra (cancela el cobro pendiente con tarjeta). Al publicar no se cobra nada.
 - Rechazar: pide un motivo breve (5 a 300 caracteres, sin datos de contacto). La aceptación vuelve a 'aceptado'
   con el motivo guardado: la usuaria puede volver a entregar o abandonar. El reto sigue tomado por ella.
 - A la usuaria se le avisa por correo (si lo tiene verificado) y lo ve en GET /retos/mis.
@@ -51,12 +54,14 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, field_validator
 
+import cobro_retos
 from avisos import avisar_publicadora
 from correo import enviar_correo
 from db import obtener_conexion
 from dependencias import usuaria_compradora
 from filtros_retos import explicar, motivos
 from idempotencia import clave_idempotencia, guardar_respuesta, reservar
+from pagos import configuracion_o_503
 
 log = logging.getLogger("crisalida.retos")
 router = APIRouter(prefix="/retos", tags=["Microrretos"])
@@ -271,7 +276,9 @@ SELECT r.id AS reto_id, r.titulo, r.descripcion, r.compensacion, r.fecha_limite,
        COALESCE((SELECT json_agg(json_build_object(
                     'aceptacion_id', a.id, 'estado', a.estado, 'seudonimo', u.seudonimo, 'avatar', u.avatar,
                     'aceptado_en', a.aceptado_en, 'entregado_en', a.entregado_en, 'validado_en', a.validado_en,
-                    'motivo_rechazo', a.motivo_rechazo, 'rechazos', a.rechazos)
+                    'motivo_rechazo', a.motivo_rechazo, 'rechazos', a.rechazos,
+                    'cobro', (SELECT pe.estado FROM pedidos pe WHERE pe.reto_id = r.id AND a.estado = 'entregado'
+                               ORDER BY pe.creado_en DESC LIMIT 1))
                     ORDER BY a.aceptado_en DESC)
                    FROM reto_aceptaciones a JOIN usuarias u ON u.id = a.usuaria_id
                   WHERE a.reto_id = r.id), '[]'::json) AS aceptaciones
@@ -335,24 +342,29 @@ class RechazoEntregaIn(BaseModel):
 
 
 _SQL_ENTREGA_DE_MI_RETO = """
-SELECT a.id, a.estado, a.usuaria_id, r.titulo
+SELECT a.id, a.estado, a.usuaria_id, r.titulo, r.id AS reto_id, r.compensacion
   FROM reto_aceptaciones a JOIN retos r ON r.id = a.reto_id
  WHERE a.id::text = %s AND r.publicado_por = %s
    FOR UPDATE OF a"""
 
 
 def _flores_de(cur, aceptacion_id) -> int:
-    cur.execute("SELECT COALESCE(sum(flores), 0) AS n FROM eventos_progreso WHERE tipo = 'reto' AND referencia_id = %s",
-                (aceptacion_id,))
+    cur.execute(cobro_retos.SQL_FLORES_DE_ENTREGA, (aceptacion_id,))
     return int(cur.fetchone()["n"])
 
 
 @router.post("/aceptaciones/{aceptacion_id}/validar")
 def validar_entrega(aceptacion_id: str, response: Response, segundo_plano: BackgroundTasks,
+                    datos: cobro_retos.CobroRetoIn | None = None,
                     usuaria: dict = Depends(usuaria_compradora),
                     clave: str | None = Depends(clave_idempotencia)):
-    """Da por buena la entrega: la usuaria que hizo el reto recibe sus flores (una sola vez)."""
+    """Da por buena la entrega.
+    Reto SIN recompensa: la usuaria que lo hizo recibe sus flores al instante (una sola vez).
+    Reto CON recompensa (13.13a): se crea el cobro (precio + comisión, lo paga quien publicó) y la respuesta trae
+    `estado = "pendiente_de_pago"` con lo necesario para pagar; la entrega pasa a «validado» y da flores cuando Stripe confirma
+    el pago. Cuerpo opcional: `{metodo, nombre, correo}` (tarjeta por defecto). Pide `Idempotency-Key`. 422 · 502 · 503 pagos apagados."""
     uid = usuaria["id"]
+    previo, nuevo = None, False
     with obtener_conexion() as conn:
         try:
             with conn.cursor() as cur:
@@ -361,24 +373,37 @@ def validar_entrega(aceptacion_id: str, response: Response, segundo_plano: Backg
                     if previo is not None:
                         conn.commit()
                         response.headers["Idempotent-Replay"] = "true"
-                        return previo
-                cur.execute(_SQL_ENTREGA_DE_MI_RETO, (aceptacion_id, uid))
-                a = cur.fetchone()
-                if a is None:
-                    raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos esa entrega")
-                nuevo = a["estado"] == "entregado"
-                if a["estado"] not in ("entregado", "validado"):
-                    raise HTTPException(status.HTTP_409_CONFLICT, "Esta entrega todavía no se puede validar")
-                if nuevo:
-                    # Los triggers de la BD dan las flores (una vez, por índice único) y completan el reto
-                    cur.execute("UPDATE reto_aceptaciones SET estado = 'validado' WHERE id = %s", (a["id"],))
-                respuesta = {"aceptacion_id": str(a["id"]), "estado": "validado", "flores_otorgadas": _flores_de(cur, a["id"])}
-                if clave:
-                    guardar_respuesta(cur, uid, clave, respuesta)
-            conn.commit()
+                if previo is None:
+                    cur.execute(_SQL_ENTREGA_DE_MI_RETO, (aceptacion_id, uid))
+                    a = cur.fetchone()
+                    if a is None:
+                        raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos esa entrega")
+                    nuevo = a["estado"] == "entregado"
+                    if a["estado"] not in ("entregado", "validado"):
+                        raise HTTPException(status.HTTP_409_CONFLICT, "Esta entrega todavía no se puede validar")
+                    if nuevo and cobro_retos._es_reto_pagado(a):
+                        if not clave:
+                            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Falta el encabezado Idempotency-Key")
+                        respuesta = cobro_retos.cobrar_entrega(cur, a, uid, clave, datos or cobro_retos.CobroRetoIn(),
+                                                               configuracion_o_503())
+                        nuevo = False        # las flores y el aviso llegan cuando Stripe confirme el pago
+                    else:
+                        if nuevo:
+                            # Los triggers de la BD dan las flores (una vez, por índice único) y completan el reto
+                            cur.execute("UPDATE reto_aceptaciones SET estado = 'validado' WHERE id = %s", (a["id"],))
+                        respuesta = {"aceptacion_id": str(a["id"]), "estado": "validado",
+                                     "flores_otorgadas": _flores_de(cur, a["id"])}
+                    if clave:
+                        guardar_respuesta(cur, uid, clave, respuesta)
+            if previo is None:
+                conn.commit()
         except Exception:
             conn.rollback()
             raise
+    if previo is not None:
+        respuesta = previo
+    if respuesta.get("estado") == "pendiente_de_pago":
+        return cobro_retos.con_los_datos_de_pago(respuesta)      # client_secret o ficha: se piden a Stripe, nunca se guardan
     if nuevo:
         segundo_plano.add_task(
             avisar_publicadora, a["usuaria_id"], "Crisálida: validaron tu entrega",
@@ -408,6 +433,8 @@ def rechazar_entrega(aceptacion_id: str, datos: RechazoEntregaIn, response: Resp
                     raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos esa entrega")
                 if a["estado"] != "entregado":
                     raise HTTPException(status.HTTP_409_CONFLICT, "Solo se puede rechazar una entrega que ya fue enviada")
+                if cobro_retos._es_reto_pagado(a):
+                    cobro_retos.soltar_cobro_pendiente(cur, a["reto_id"])      # rechazar nunca cobra: se cancela el cobro pendiente
                 # Vuelve a 'aceptado' (no a 'rechazado': ese estado soltaría el reto para otra persona)
                 cur.execute("""UPDATE reto_aceptaciones
                                   SET estado = 'aceptado', entregado_en = NULL, motivo_rechazo = %s,

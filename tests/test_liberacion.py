@@ -442,9 +442,12 @@ def test_los_pagos_atorados_no_impiden_pagar_a_los_demas(mundo):
     assert mundo.base.pagos[bueno]["estado"] == "liberado"
 
 
-def test_un_pedido_de_reto_no_se_libera_aqui(mundo):
-    nuevo_pago(mundo.base, publicacion=False)
-    assert correr(mundo, T0 + 10 * DOS_DIAS)["revisados"] == 0 and mundo.stripe.creadas == []
+def test_un_pedido_de_reto_se_libera_igual_que_uno_de_publicacion(mundo):
+    """13.13a: los retos con recompensa se cobran al validar la entrega y se pagan con las mismas reglas (solo el precio)."""
+    _, pago = nuevo_pago(mundo.base, publicacion=False)
+    assert correr(mundo, T0 + 10 * DOS_DIAS)["liberados"] == 1
+    assert mundo.stripe.creadas[0][0]["amount"] == 25000            # el precio, sin la comisión
+    assert mundo.base.pagos[pago]["estado"] == "liberado"
 
 
 def test_un_pedido_que_no_esta_entregado_no_se_libera(mundo):
