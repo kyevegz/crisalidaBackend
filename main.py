@@ -31,6 +31,7 @@ import reembolsos
 import webhook_stripe
 from progreso import router as progreso_router
 from publicaciones import router as publicaciones_router
+from entregas_retos import router as entregas_retos_router
 from retos import router as retos_router
 from retos_publicados import router as retos_publicados_router
 from recuperacion import router as recuperacion_router
@@ -54,6 +55,7 @@ app.include_router(progreso_router)        # /progreso/..., /perfil/avatar
 app.include_router(marketplace_router)     # /categorias, /marketplace
 app.include_router(retos_publicados_router)  # POST /retos (publicar un reto)
 app.include_router(retos_router)           # /retos/...
+app.include_router(entregas_retos_router)  # /retos/aceptaciones/{id}/entrega (ver la entrega y bajar su archivo, 13.11a)
 app.include_router(publicaciones_router)   # /publicaciones/..., /imagenes/...
 app.include_router(bienestar_router)       # /bienestar/...
 app.include_router(frases_router)          # /frases-apoyo
