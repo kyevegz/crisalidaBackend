@@ -1,0 +1,51 @@
+# Paga a las vendedoras (issue 13.9): cada hora le pide al servidor que haga una corrida de `POST /pagos/liberar`.
+# El servidor decide qué pagos ya se pueden transferir (plazo de 2 días para vendedoras nuevas, dinero disponible en
+# Stripe, cuenta verificada, sin reembolso en curso). Repetir la corrida es seguro: nunca se paga dos veces un pedido.
+#
+# Configuración (una vez): en GitHub → Settings → Secrets and variables → Actions → New repository secret
+#   CRISALIDA_URL   la dirección del servidor, con https:// y sin diagonal al final (p. ej. https://crisalidabackend.onrender.com)
+#   ADMIN_API_KEY   la misma llave del equipo que está en Render (variable ADMIN_API_KEY)
+# Mientras falten, la corrida avisa en su registro y no hace nada.
+#
+# Ojo: GitHub corre estas tareas «cuando puede» (pueden tardar unos minutos y a veces se saltan una hora) y las pausa si el
+# repositorio pasa 60 días sin actividad. Para algo más puntual se puede usar el botón «Run workflow» o un Cron Job de Render.
+name: Liberar pagos a vendedoras
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: liberar-pagos
+  cancel-in-progress: false
+
+jobs:
+  liberar:
+    name: Pedir la corrida al servidor
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Llamar a POST /pagos/liberar
+        env:
+          CRISALIDA_URL: ${{ secrets.CRISALIDA_URL }}
+          ADMIN_API_KEY: ${{ secrets.ADMIN_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRISALIDA_URL}" ] || [ -z "${ADMIN_API_KEY}" ]; then
+            echo "::warning::Faltan los secretos CRISALIDA_URL y ADMIN_API_KEY: no se pagó a nadie en esta corrida."
+            exit 0
+          fi
+          case "${CRISALIDA_URL}" in
+            https://*) ;;
+            *) echo "::error::CRISALIDA_URL debe empezar con https://"; exit 1 ;;
+          esac
+          # El servidor gratuito de Render tarda en despertar: se espera hasta 2 minutos y se reintenta (repetir es seguro).
+          curl --silent --show-error --fail-with-body \
+               --max-time 120 --retry 2 --retry-delay 20 --retry-all-errors \
+               --request POST \
+               --header "X-Admin-Key: ${ADMIN_API_KEY}" \
+               "${CRISALIDA_URL%/}/pagos/liberar"
+          echo
