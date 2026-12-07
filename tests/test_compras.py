@@ -328,7 +328,7 @@ class CursorFalso:
         pe = t["pedidos"][pa["pedido_id"]]
         return (pa["estado"] == "pagado" and pa["retenido_hasta"] is not None and pa["retenido_hasta"] <= ahora
                 and not pa["reembolso_en_curso"] and pa["stripe_transfer_id"] is None and pe["estado"] == "entregado"
-                and pe.get("publicacion_id") is not None and pe.get("vendedora_id") is not None)
+                and pe.get("vendedora_id") is not None)
 
     @staticmethod
     def _si(fila, de, a):

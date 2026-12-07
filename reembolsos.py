@@ -78,36 +78,39 @@ SQL_NUEVA_SOLICITUD = """INSERT INTO reembolsos (pago_id, pedido_id, solicitante
 SQL_PAGO_EN_REEMBOLSO = "UPDATE pagos SET reembolso_en_curso = true WHERE id = %s"
 SQL_PAGO_SIN_REEMBOLSO = "UPDATE pagos SET reembolso_en_curso = false WHERE id = %s"
 
-SQL_MIS_COMPRAS = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado, pu.titulo AS publicacion, uv.seudonimo AS vendedora,
+SQL_MIS_COMPRAS = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado, COALESCE(pu.titulo, rt.titulo) AS publicacion, uv.seudonimo AS vendedora,
                             pa.metodo, pa.estado AS pago_estado, pa.precio_centavos, pa.comision_centavos, pa.total_centavos,
                             pa.pagado_en, re.id AS reembolso_id, re.motivo, re.estado AS reembolso_estado,
                             re.monto_reembolso_centavos, re.motivo_rechazo
                        FROM pedidos pe
                        JOIN pagos pa ON pa.pedido_id = pe.id
                        LEFT JOIN publicaciones pu ON pu.id = pe.publicacion_id
+                       LEFT JOIN retos rt ON rt.id = pe.reto_id
                        LEFT JOIN usuarias uv ON uv.id = pe.vendedora_id
                        LEFT JOIN LATERAL (SELECT r.id, r.motivo, r.estado, r.monto_reembolso_centavos, r.motivo_rechazo
                                             FROM reembolsos r WHERE r.pago_id = pa.id
                                            ORDER BY r.solicitado_en DESC LIMIT 1) re ON true
                       WHERE pe.compradora_id = %s AND pa.estado IN ('pagado', 'liberado', 'reembolsado')
                       ORDER BY pa.pagado_en DESC NULLS LAST, pa.creado_en DESC LIMIT %s"""
-SQL_VENTAS_CON_REEMBOLSO = """SELECT pe.id AS pedido_id, pu.titulo AS publicacion, re.estado, re.causa, re.descuento_centavos,
+SQL_VENTAS_CON_REEMBOLSO = """SELECT pe.id AS pedido_id, COALESCE(pu.titulo, rt.titulo) AS publicacion, re.estado, re.causa, re.descuento_centavos,
                                      re.solicitado_en, re.resuelto_en, pa.precio_centavos
                                 FROM reembolsos re
                                 JOIN pagos pa ON pa.id = re.pago_id
                                 JOIN pedidos pe ON pe.id = re.pedido_id
                                 LEFT JOIN publicaciones pu ON pu.id = pe.publicacion_id
+                       LEFT JOIN retos rt ON rt.id = pe.reto_id
                                WHERE pe.vendedora_id = %s
                                  AND (re.estado IN ('solicitado', 'aprobado') OR (re.estado = 'reembolsado' AND re.resuelto_en >= %s))
                                ORDER BY re.solicitado_en DESC LIMIT %s"""
 SQL_LISTA = """SELECT re.id, re.pedido_id, re.pago_id, re.motivo, re.detalle, re.estado, re.causa, re.solicitado_en,
                       pa.metodo, pa.estado AS pago_estado, pa.precio_centavos, pa.comision_centavos, pa.total_centavos,
                       pa.pagado_en, (pa.stripe_transfer_id IS NOT NULL) AS ya_transferido,
-                      pu.titulo AS publicacion, uc.seudonimo AS compradora, uv.seudonimo AS vendedora
+                      COALESCE(pu.titulo, rt.titulo) AS publicacion, uc.seudonimo AS compradora, uv.seudonimo AS vendedora
                  FROM reembolsos re
                  JOIN pagos pa ON pa.id = re.pago_id
                  JOIN pedidos pe ON pe.id = re.pedido_id
                  LEFT JOIN publicaciones pu ON pu.id = pe.publicacion_id
+                       LEFT JOIN retos rt ON rt.id = pe.reto_id
                  LEFT JOIN usuarias uc ON uc.id = pe.compradora_id
                  LEFT JOIN usuarias uv ON uv.id = pe.vendedora_id
                 WHERE re.estado = ANY(%s)

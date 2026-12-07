@@ -98,7 +98,8 @@ SQL_ESTADO_DE_COMPRA = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado,
                                  pa.metodo, pa.vence_en, pa.stripe_payment_intent_id
                             FROM pedidos pe JOIN pagos pa ON pa.pedido_id = pe.id
                            WHERE pe.id::text = %s AND pe.compradora_id = %s"""
-SQL_PAGO_POR_INTENTO = """SELECT pa.id, pa.pedido_id, pa.metodo, pa.estado, pa.total_centavos, pe.vendedora_id
+SQL_PAGO_POR_INTENTO = """SELECT pa.id, pa.pedido_id, pa.metodo, pa.estado, pa.total_centavos, pe.vendedora_id,
+                                  pe.compradora_id, pe.reto_id
                             FROM pagos pa JOIN pedidos pe ON pe.id = pa.pedido_id
                            WHERE pa.stripe_payment_intent_id = %s FOR UPDATE OF pa"""
 SQL_PAGO_PAGADO = ("UPDATE pagos SET estado = 'pagado', pagado_en = %s, retenido_hasta = %s, stripe_charge_id = %s "
@@ -425,6 +426,12 @@ def cancelar_compra(
 
 # ---------------------------------------------------------------- webhook (se conectan en webhook_stripe.MANEJADORES)
 
+def _retos():
+    """El módulo de retos pagados (13.13a). Se importa aquí porque él también importa este módulo."""
+    import cobro_retos
+    return cobro_retos
+
+
 def _pago_del_evento(cur, evento: dict):
     """El pago (con la fila bloqueada) al que se refiere un aviso de PaymentIntent, y el objeto del aviso."""
     objeto = ((evento.get("data") or {}).get("object")) or {}
@@ -454,6 +461,8 @@ def pago_confirmado(cur, evento: dict) -> None:
     retenido_hasta = fecha_de_liberacion(cur, pago["vendedora_id"], ahora)
     cur.execute(SQL_PAGO_PAGADO, (ahora, retenido_hasta, cargo if isinstance(cargo, str) else None, pago["id"]))
     cur.execute(SQL_PEDIDO_ENTREGADO, (pago["pedido_id"],))
+    if pago.get("reto_id") is not None:       # 13.13a: el pago de un reto valida la entrega
+        _retos().entrega_pagada(cur, pago)
 
 
 def pago_fallido(cur, evento: dict) -> None:
@@ -466,9 +475,13 @@ def pago_fallido(cur, evento: dict) -> None:
     if pago["metodo"] in METODOS_DIFERIDOS:
         cur.execute(SQL_PAGO_VENCIDO, (pago["id"],))
         cur.execute(SQL_PEDIDO_VENCIDO, (pago["pedido_id"],))
+        if pago.get("reto_id") is not None:
+            _retos().cobro_sin_completar(cur, pago, vencio=True)
         return
     cur.execute(SQL_PAGO_FALLIDO, (pago["id"],))
     cur.execute(SQL_PEDIDO_FALLIDO, (pago["pedido_id"],))
+    if pago.get("reto_id") is not None:
+        _retos().cobro_sin_completar(cur, pago, vencio=False)
 
 
 def pago_cancelado(cur, evento: dict) -> None:
@@ -479,3 +492,5 @@ def pago_cancelado(cur, evento: dict) -> None:
         return
     cur.execute(SQL_PAGO_VENCIDO, (pago["id"],))
     cur.execute(SQL_PEDIDO_VENCIDO if pago["metodo"] in METODOS_DIFERIDOS else SQL_PEDIDO_CANCELADO, (pago["pedido_id"],))
+    if pago.get("reto_id") is not None:
+        _retos().cobro_sin_completar(cur, pago, vencio=pago["metodo"] in METODOS_DIFERIDOS)

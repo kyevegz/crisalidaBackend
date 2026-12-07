@@ -27,6 +27,7 @@ import time
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
+import despues_del_commit
 from db import obtener_conexion
 from compras import pago_cancelado, pago_confirmado, pago_fallido
 from cuentas_stripe import manejar_account_updated
@@ -110,11 +111,14 @@ def _procesar(evento: dict) -> dict:
                     if cur.fetchone() is None:        # ya se procesó antes (o lo está procesando otra petición)
                         conn.rollback()
                         return {"recibido": True, "duplicado": True}
+                    despues_del_commit.iniciar()
                     manejador(cur, evento)
                 conn.commit()
             except Exception:
                 conn.rollback()
+                despues_del_commit.descartar()
                 raise
+        despues_del_commit.ejecutar()       # correos y demás avisos: hasta que todo quedó guardado
     except Exception:
         log.exception("No se pudo procesar el evento %s (%s)", id_evento, tipo)   # sin el contenido del evento
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "No se pudo procesar el evento")
