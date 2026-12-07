@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 import compras
 import dependencias
+import liberacion
 import pagos
 import webhook_stripe
 
@@ -40,7 +41,7 @@ class BaseFalsa:
     def __init__(self):
         self.estado = {
             "publicaciones": {PUBLICACION: {"usuaria_id": VENDEDORA, "precio": Decimal("250.00"), "visible": True}},
-            "pedidos": {}, "pagos": {}, "ops": {},
+            "pedidos": {}, "pagos": {}, "ops": {}, "cuentas": {},
         }
         self.consultas = []
 
@@ -81,6 +82,7 @@ class CursorFalso:
     def __init__(self, conexion):
         self.c = conexion
         self.fila = None
+        self.filas = []
 
     def __enter__(self):
         return self
@@ -90,6 +92,9 @@ class CursorFalso:
 
     def fetchone(self):
         return self.fila
+
+    def fetchall(self):
+        return self.filas
 
     def execute(self, sql, params=None):
         t, sql = self.c.trabajo, norm(sql)
@@ -128,7 +133,9 @@ class CursorFalso:
             t["pagos"][gid] = {"id": gid, "pedido_id": params[0], "metodo": params[1], "precio_centavos": params[2],
                                "comision_centavos": params[3], "comision_porcentaje": params[4],
                                "total_centavos": params[5], "estado": "pendiente", "stripe_payment_intent_id": None,
-                               "stripe_charge_id": None, "horas": 0, "vence_en": None}
+                               "stripe_charge_id": None, "horas": 0, "vence_en": None, "retenido_hasta": None,
+                               "reembolso_en_curso": False, "stripe_transfer_id": None, "aviso_cuenta_en": None,
+                               "liberacion_revisada_en": None, "pagado_en": None, "liberado_en": None}
             self.fila = {"id": gid}
         elif sql == norm(compras.SQL_GUARDAR_INTENTO):
             t["pagos"][params[1]]["stripe_payment_intent_id"] = params[0]
@@ -153,8 +160,10 @@ class CursorFalso:
             for pa in t["pagos"].values():
                 if pa["stripe_payment_intent_id"] == params[0]:
                     self.fila = {k: pa[k] for k in ("id", "pedido_id", "metodo", "estado", "total_centavos")}
+                    self.fila["vendedora_id"] = t["pedidos"][pa["pedido_id"]]["vendedora_id"]
         elif sql == norm(compras.SQL_PAGO_PAGADO):
-            t["pagos"][params[1]].update(estado="pagado", stripe_charge_id=params[0])
+            t["pagos"][params[3]].update(estado="pagado", pagado_en=params[0], retenido_hasta=params[1],
+                                         stripe_charge_id=params[2])
         elif sql == norm(compras.SQL_PEDIDO_ENTREGADO):
             if t["pedidos"][params[0]]["estado"] in ("pendiente", "fallido", "cancelado", "vencido"):
                 t["pedidos"][params[0]]["estado"] = "entregado"
@@ -168,8 +177,45 @@ class CursorFalso:
             self._si(t["pedidos"][params[0]], "pendiente", "cancelado")
         elif sql == norm(compras.SQL_PEDIDO_VENCIDO):
             self._si(t["pedidos"][params[0]], "pendiente", "vencido")
+        # ---- pago a la vendedora (liberacion.py)
+        elif sql == norm(liberacion.SQL_VENTAS_CON_HISTORIAL):
+            self.fila = {"ventas": sum(1 for pa in t["pagos"].values()
+                                       if t["pedidos"][pa["pedido_id"]]["vendedora_id"] == params[0]
+                                       and t["pedidos"][pa["pedido_id"]]["estado"] == "completado" and pa["estado"] == "liberado")}
+        elif sql == norm(liberacion.SQL_POR_LIBERAR):
+            listos = [pa for pa in t["pagos"].values() if self._liberable(t, pa, params[0])]
+            listos.sort(key=lambda pa: (pa["liberacion_revisada_en"] is not None, pa["liberacion_revisada_en"] or 0,
+                                        pa["retenido_hasta"]))
+            self.filas = [{"id": pa["id"]} for pa in listos[:params[1]]]
+        elif sql == norm(liberacion.SQL_PAGO_A_LIBERAR):
+            pa = t["pagos"].get(params[0])
+            if pa and self._liberable(t, pa, params[1]):
+                self.fila = {k: pa[k] for k in ("id", "pedido_id", "precio_centavos", "stripe_charge_id", "aviso_cuenta_en")}
+                self.fila["vendedora_id"] = t["pedidos"][pa["pedido_id"]]["vendedora_id"]
+        elif sql.startswith("SELECT stripe_account_id FROM cuentas_stripe WHERE usuaria_id = %s AND estado"):
+            c = t["cuentas"].get(params[0])
+            self.fila = {"stripe_account_id": c["stripe_account_id"]} if c and c["estado"] == params[1] else None
+        elif sql == norm(liberacion.SQL_REVISADO):
+            t["pagos"][params[1]]["liberacion_revisada_en"] = params[0]
+        elif sql == norm(liberacion.SQL_ESPERA_POR_CUENTA):
+            pa = t["pagos"][params[2]]
+            pa["liberacion_revisada_en"] = params[0]
+            pa["aviso_cuenta_en"] = pa["aviso_cuenta_en"] or params[1]
+        elif sql == norm(liberacion.SQL_PAGO_LIBERADO):
+            pa = t["pagos"][params[2]]
+            if pa["estado"] == "pagado":
+                pa.update(estado="liberado", stripe_transfer_id=params[0], liberado_en=params[1])
+        elif sql == norm(liberacion.SQL_PEDIDO_COMPLETADO):
+            self._si(t["pedidos"][params[0]], "entregado", "completado")
         else:
             raise AssertionError(f"consulta no prevista: {sql}")
+
+    @staticmethod
+    def _liberable(t, pa, ahora):
+        pe = t["pedidos"][pa["pedido_id"]]
+        return (pa["estado"] == "pagado" and pa["retenido_hasta"] is not None and pa["retenido_hasta"] <= ahora
+                and not pa["reembolso_en_curso"] and pa["stripe_transfer_id"] is None and pe["estado"] == "entregado"
+                and pe.get("publicacion_id") is not None and pe.get("vendedora_id") is not None)
 
     @staticmethod
     def _si(fila, de, a):

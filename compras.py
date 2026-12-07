@@ -53,6 +53,7 @@ from cuentas_stripe import _como_dict
 from db import obtener_conexion
 from dependencias import usuaria_compradora
 from idempotencia import clave_idempotencia, guardar_respuesta, reservar
+from liberacion import fecha_de_liberacion
 from marketplace import _SIN_BLOQUEOS
 from pagos import ConfiguracionPagos, cliente_stripe, configuracion_o_503
 
@@ -97,9 +98,11 @@ SQL_ESTADO_DE_COMPRA = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado,
                                  pa.metodo, pa.vence_en, pa.stripe_payment_intent_id
                             FROM pedidos pe JOIN pagos pa ON pa.pedido_id = pe.id
                            WHERE pe.id::text = %s AND pe.compradora_id = %s"""
-SQL_PAGO_POR_INTENTO = """SELECT id, pedido_id, metodo, estado, total_centavos FROM pagos
-                           WHERE stripe_payment_intent_id = %s FOR UPDATE"""
-SQL_PAGO_PAGADO = "UPDATE pagos SET estado = 'pagado', pagado_en = now(), stripe_charge_id = %s WHERE id = %s"
+SQL_PAGO_POR_INTENTO = """SELECT pa.id, pa.pedido_id, pa.metodo, pa.estado, pa.total_centavos, pe.vendedora_id
+                            FROM pagos pa JOIN pedidos pe ON pe.id = pa.pedido_id
+                           WHERE pa.stripe_payment_intent_id = %s FOR UPDATE OF pa"""
+SQL_PAGO_PAGADO = ("UPDATE pagos SET estado = 'pagado', pagado_en = %s, retenido_hasta = %s, stripe_charge_id = %s "
+                   "WHERE id = %s")
 SQL_PEDIDO_ENTREGADO = "UPDATE pedidos SET estado = 'entregado' WHERE id = %s AND estado IN ('pendiente', 'fallido', 'cancelado', 'vencido')"
 SQL_PAGO_FALLIDO = "UPDATE pagos SET estado = 'fallido' WHERE id = %s AND estado = 'pendiente'"
 SQL_PEDIDO_FALLIDO = "UPDATE pedidos SET estado = 'fallido' WHERE id = %s AND estado = 'pendiente'"
@@ -437,6 +440,7 @@ def _pago_del_evento(cur, evento: dict):
 
 def pago_confirmado(cur, evento: dict) -> None:
     """`payment_intent.succeeded`: el pago quedó confirmado → pago «pagado» y pedido «entregado».
+    También guarda desde cuándo se le puede transferir a la vendedora (`retenido_hasta`, ver liberacion.py).
     Solo si el monto y la moneda cobrados coinciden con lo que Crisálida calculó; si no, se deja constancia y no se toca nada."""
     pago, objeto = _pago_del_evento(cur, evento)
     if pago is None or pago["estado"] in ("pagado", "liberado", "reembolsado"):
@@ -445,7 +449,10 @@ def pago_confirmado(cur, evento: dict) -> None:
         log.error("El cobro del pago %s no coincide con el total calculado: se revisa a mano", pago["id"])
         return
     cargo = objeto.get("latest_charge")
-    cur.execute(SQL_PAGO_PAGADO, (cargo if isinstance(cargo, str) else None, pago["id"]))
+    ahora = _ahora()
+    # 13.9: la vendedora nueva espera 2 días desde la confirmación; la que ya tiene historial, no
+    retenido_hasta = fecha_de_liberacion(cur, pago["vendedora_id"], ahora)
+    cur.execute(SQL_PAGO_PAGADO, (ahora, retenido_hasta, cargo if isinstance(cargo, str) else None, pago["id"]))
     cur.execute(SQL_PEDIDO_ENTREGADO, (pago["pedido_id"],))
 
 

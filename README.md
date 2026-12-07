@@ -100,6 +100,7 @@ Algunas variantes útiles:
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
+| `test_liberacion.py` | El pago a la vendedora (13.9) con fechas simuladas: antes y después del plazo, reembolso en curso, vendedora sin verificar, nueva y con historial, que no se pague dos veces y la ruta protegida. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_compras.py` | Compra con tarjeta, OXXO y transferencia: pago exitoso, tarjeta rechazada, pedido pendiente / pagado / vencido, OXXO fuera de rango, nombre y correo que no se guardan, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
 | `test_cuentas_stripe.py` | Cuentas de vendedoras: sin cuenta, pendiente y verificada, el aviso `account.updated`, que a Stripe solo se mande lo mínimo y los permisos. Usa un Stripe falso. |
@@ -156,7 +157,7 @@ cada entorno**.
 | `GEMINI_API_KEY` | vacío | Llave de Google AI Studio para el radar de talentos. Sin ella el radar usa un banco de preguntas de respaldo. |
 | `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
-| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...`. Sin ella, o si es más corta, la administración queda apagada (503). Va solo en Render y en el gestor de contraseñas. |
+| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...` y para `POST /pagos/liberar` (el pago a las vendedoras). Sin ella, o si es más corta, quedan apagadas (503). Va solo en Render, en los secretos de GitHub (para la tarea programada) y en el gestor de contraseñas. |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
 | `PAGOS_MODO` | `prueba` | Modo de los pagos con Stripe. Por ahora solo existe `prueba`; con cualquier otro valor los pagos quedan apagados. |
 | `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
@@ -168,7 +169,7 @@ cada entorno**.
 
 ### Pagos con Stripe (solo modo de prueba)
 
-Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). El servidor ya puede cobrar con tarjeta (y Google Pay) en modo de prueba; el dinero queda en la cuenta de Crisálida y todavía no se transfiere a las vendedoras.
+Las reglas de pagos están en el repositorio de la app: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). El servidor cobra con tarjeta (y Google Pay), OXXO y transferencia en modo de prueba; el dinero queda en la cuenta de Crisálida y, cuando corresponde, una tarea lo transfiere a la vendedora (13.9, abajo).
 
 - Las claves se sacan de [dashboard.stripe.com/test/apikeys](https://dashboard.stripe.com/test/apikeys) con el interruptor de **modo de prueba** activo.
 - Si falta una variable o una clave no es de prueba, los pagos quedan **apagados**: `GET /pagos/config` responde 503 y el resto del servidor sigue funcionando. El motivo (sin mostrar la clave) queda en el log al arrancar.
@@ -274,11 +275,32 @@ La compradora paga con tarjeta o Google Pay (13.7a), o con OXXO o transferencia 
 - **Dinero (para 13.9 y 13.10).** El dinero de OXXO tarda hasta 4 días hábiles en estar disponible y el de transferencia hasta 3: la transferencia a la vendedora debe usar `source_transaction` con el cargo (`pagos.stripe_charge_id`, que ya se guarda). OXXO **no se puede reembolsar ni disputar** en Stripe, y la transferencia bancaria no se revierte: la devolución de esos pagos es un proceso aparte (13.10).
 - **Para activarlos** en Stripe (modo de prueba): *Configuración → Métodos de pago* → activar **OXXO** y **Transferencias bancarias (México)**. Para probarlos, con `stripe listen` o el webhook de Render: en OXXO, Stripe simula el pago de la ficha en modo de prueba (el apartado «Probar tu integración» de su documentación de OXXO indica cómo; el aviso `payment_intent.succeeded` llega a los pocos minutos); en transferencia, en el panel de Stripe abre el cliente de ese pedido → *Métodos de pago* → *Agregar* → *Fondear saldo en efectivo (solo pruebas)* con el monto exacto del pedido.
 - Una publicación **no se bloquea** por un pago que falla o no se completa: comprar no aparta nada, y los pagos que nadie completa en 2 horas se cancelan solos la siguiente vez que alguien compra. Si después llega un pago exitoso de uno cancelado, se respeta (la compradora sí pagó).
-- Estados: pedido `pendiente → entregado` (pago confirmado) o `fallido` / `cancelado`; pago `pendiente → pagado` o `fallido` / `vencido`. El paso a `completado`/`liberado` (transferir a la vendedora) es del issue 13.9.
+- Estados: pedido `pendiente → entregado` (pago confirmado) o `fallido` / `cancelado`; pago `pendiente → pagado` o `fallido` / `vencido`. El paso a `completado`/`liberado` (transferir a la vendedora) lo hace la tarea de 13.9.
 - A Stripe se le manda solo el monto, la moneda (MXN), la referencia del pedido y el pago, y un `transfer_group`. Los métodos permitidos se piden con `allowed_payment_method_types` (Stripe ya no acepta `payment_method_types`); el `client_secret` no se guarda en la base.
 - **Para probarlo:** con una compradora y una publicación visible, llama al endpoint y confirma el pago en la app con una tarjeta de prueba de Stripe (p. ej. `4242 4242 4242 4242`; para un rechazo, `4000 0000 0000 0002`). Con `stripe listen` corriendo, o con el webhook de Render configurado, el pedido pasa a `entregado`.
 
-Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`), `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) y `sql/migraciones/022_cuentas_stripe.sql` (tabla `cuentas_stripe`) en Neon. Las tres se pueden repetir sin problema.
+#### Pago a la vendedora (`POST /pagos/liberar`, issue 13.9)
+
+Cuando la compradora paga, el dinero queda en la cuenta de Crisálida. Una **tarea programada** lo transfiere a la cuenta de Stripe de la vendedora (13.5a) **solo el precio**, sin la comisión de Crisálida. Las reglas: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). El código está en `liberacion.py`.
+
+| Cuándo se transfiere un pago (todo a la vez) | Cómo se revisa |
+|---|---|
+| Pasó `retenido_hasta` | Se guarda al confirmarse el pago (`payment_intent.succeeded`): **vendedora nueva** (menos de 3 ventas completadas sin reclamos) = confirmación + **2 días**; **con historial** = la misma confirmación, o sea que no espera. |
+| No hay reembolso en curso | `pagos.reembolso_en_curso` es falso. Lo enciende el proceso de reembolsos (13.10). |
+| El dinero ya está disponible en el saldo | Se le pregunta a Stripe (`available_on` del cargo): tarjeta ≈ 2 días, transferencia ≈ 3, OXXO hasta 4 días hábiles. Un cargo reembolsado o en disputa no se transfiere. |
+| La vendedora tiene su cuenta verificada | Si no, el pago **espera** y se le avisa **una vez** por correo (si tiene correo verificado). Cuando se verifique, la siguiente corrida lo paga. |
+
+- **Quién la corre.** No hay un servidor de tareas, así que `.github/workflows/liberar-pagos.yml` llama cada hora a `POST /pagos/liberar` con la llave del equipo (`X-Admin-Key`, igual que `/admin`). También se puede correr a mano con el botón *Run workflow* de GitHub Actions o con `curl -X POST -H "X-Admin-Key: …" https://<servidor>/pagos/liberar`. Responde solo cuentas: `{"revisados", "liberados", "en_espera_de_cuenta", "aun_no_disponibles", "con_error"}`. **Una corrida se puede repetir sin riesgo.**
+- **Nunca se paga dos veces.** Cada pago se procesa en su propia transacción con la fila bloqueada (`FOR UPDATE SKIP LOCKED`); solo se toman pagos `pagado` sin `stripe_transfer_id`; al transferir, el pago pasa a `liberado` y el pedido a `completado` en la misma transacción; la transferencia lleva la clave de idempotencia `liberar-<pago>` y, como Stripe olvida las claves a las 24 h, antes de crear una se buscan las transferencias del `transfer_group` del pedido y, si ya hay una a esa cuenta por ese monto, **se adopta** en vez de crear otra.
+- **Qué pasa al transferir.** El pedido pasa a `completado`: cuenta como venta de la vendedora y le da sus flores (trigger de la migración 003).
+- **Si algo falla** (Stripe no responde, etc.) el pago sigue `pagado` y se reintenta en la siguiente corrida; un pago con problema no detiene a los demás. En el log solo queda el id del pago y el tipo de error, nunca claves ni cuentas. Cada corrida revisa hasta 25 pagos (`LIMITE_POR_CORRIDA`), empezando por los que llevan más tiempo sin revisarse, así que unos pocos atorados no frenan al resto.
+- **Los pedidos de retos no se pagan aquí:** se pagarán al validar la entrega (13.11). La tarea solo toma pedidos de publicaciones.
+- **Para el 13.10 (reembolsos):** hay que encender `pagos.reembolso_en_curso` mientras se procesa un reembolso y, al terminarlo, pasar el pago a `reembolsado` y el pedido a `reembolsado`. Eso también saca esa venta del historial de la vendedora. Si el pago ya se había liberado, la transferencia se revierte desde allí.
+- **Limitaciones.** El aviso a la vendedora sin cuenta verificada es por correo, así que solo le llega si tiene correo verificado (la app ya le muestra el estado de sus cobros en «Cobros»). GitHub puede tardar unos minutos en correr la tarea y la pausa si el repositorio pasa 60 días sin actividad.
+- **Configuración (una vez).** 1) Correr `sql/migraciones/023_liberacion_de_pagos.sql` en Neon. 2) Que `ADMIN_API_KEY` esté en Render. 3) En GitHub → *Settings → Secrets and variables → Actions* crear `CRISALIDA_URL` (p. ej. `https://crisalidabackend.onrender.com`, con `https://` y sin diagonal final) y `ADMIN_API_KEY` (la misma llave de Render). Mientras falten, la tarea avisa en su registro y no hace nada.
+- **Para probarlo en modo de prueba.** Con una tarjeta normal (`4242…`) el dinero tarda ~2 días en estar disponible en el saldo de prueba; usa la tarjeta `4000 0000 0000 0077` para que quede disponible al instante. Una vendedora **nueva** espera 2 días: para no esperar, en Neon pon `UPDATE pagos SET retenido_hasta = now() WHERE id = '<el pago>';` y corre la tarea. La vendedora debe tener su cuenta de prueba verificada (13.5).
+
+Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla `pagos` y extiende `pedidos`), `sql/migraciones/021_eventos_stripe.sql` (tabla `eventos_stripe`) `sql/migraciones/022_cuentas_stripe.sql` (tabla `cuentas_stripe`) y `sql/migraciones/023_liberacion_de_pagos.sql` (columnas para el pago a la vendedora) en Neon. Todas se pueden repetir sin problema.
 
 ## Estructura del proyecto
 
@@ -296,6 +318,7 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `marketplace.py`, `publicaciones.py` | Productos y servicios. |
 | `pagos.py` | Configuración de Stripe (modo de prueba), `GET /pagos/config` y `GET /pagos/desglose/{publicacion_id}`. |
 | `calculo_pagos.py` | El cálculo de la comisión, el total y los métodos de pago disponibles (una sola función que usan el servidor y la app). No usa base de datos ni Stripe. |
+| `liberacion.py` | El pago a las vendedoras (13.9): la retención de 2 días para vendedoras nuevas, la tarea que transfiere el dinero y `POST /pagos/liberar`. |
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
 | `compras.py` | Compra con tarjeta, OXXO o transferencia: crea el pedido, el pago y el cobro de Stripe (o la ficha); consultar y cancelar una compra; vencimiento de fichas; y los manejadores del webhook que confirman, rechazan, cancelan o vencen el pago. |
 | `cuentas_stripe.py` | Cuentas de vendedoras en Stripe Connect: crea su cuenta, le da el enlace de registro y guarda si ya quedó verificada. |
