@@ -1,4 +1,4 @@
-"""Compra con tarjeta (issue 13.7a).
+"""Compra con tarjeta (issue 13.7a), OXXO y transferencia (issue 13.8a).
 
 No llama a Stripe ni usa la base real. La base es una copia en memoria que imita las TRANSACCIONES (lo que no se
 confirma con commit() se deshace) y reconoce las consultas por su texto exacto (las constantes SQL_* de compras.py).
@@ -6,8 +6,10 @@ Stripe es un objeto falso que imita al SDK (sus respuestas no son diccionarios) 
 """
 import copy
 import logging
+import time
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -126,31 +128,35 @@ class CursorFalso:
             t["pagos"][gid] = {"id": gid, "pedido_id": params[0], "metodo": params[1], "precio_centavos": params[2],
                                "comision_centavos": params[3], "comision_porcentaje": params[4],
                                "total_centavos": params[5], "estado": "pendiente", "stripe_payment_intent_id": None,
-                               "stripe_charge_id": None, "horas": 0}
+                               "stripe_charge_id": None, "horas": 0, "vence_en": None}
             self.fila = {"id": gid}
         elif sql == norm(compras.SQL_GUARDAR_INTENTO):
             t["pagos"][params[1]]["stripe_payment_intent_id"] = params[0]
+        elif sql == norm(compras.SQL_GUARDAR_INTENTO_CON_VENCIMIENTO):
+            t["pagos"][params[2]].update(stripe_payment_intent_id=params[0], vence_en=params[1])
         elif sql == norm(compras.SQL_ESTADO_DE_COMPRA):
             for pa in t["pagos"].values():
                 pe = t["pedidos"][pa["pedido_id"]]
                 if pe["id"] == params[0] and pe["compradora_id"] == params[1]:
                     self.fila = {"pedido_id": pe["id"], "pedido_estado": pe["estado"], "pago_estado": pa["estado"],
-                                 "total_centavos": pa["total_centavos"]}
+                                 "total_centavos": pa["total_centavos"], "metodo": pa["metodo"], "vence_en": pa["vence_en"],
+                                 "stripe_payment_intent_id": pa["stripe_payment_intent_id"]}
         elif sql == norm(compras.SQL_PEDIDO_DE_COMPRADORA):
             for pa in t["pagos"].values():
                 pe = t["pedidos"][pa["pedido_id"]]
                 if pe["id"] == params[0] and pe["compradora_id"] == params[1]:
                     self.fila = {"pedido_id": pe["id"], "pedido_estado": pe["estado"], "pago_id": pa["id"],
-                                 "pago_estado": pa["estado"], "stripe_payment_intent_id": pa["stripe_payment_intent_id"]}
+                                 "metodo": pa["metodo"], "pago_estado": pa["estado"], "vence_en": pa["vence_en"],
+                                 "stripe_payment_intent_id": pa["stripe_payment_intent_id"]}
         # ---- webhook
         elif sql == norm(compras.SQL_PAGO_POR_INTENTO):
             for pa in t["pagos"].values():
                 if pa["stripe_payment_intent_id"] == params[0]:
-                    self.fila = {k: pa[k] for k in ("id", "pedido_id", "estado", "total_centavos")}
+                    self.fila = {k: pa[k] for k in ("id", "pedido_id", "metodo", "estado", "total_centavos")}
         elif sql == norm(compras.SQL_PAGO_PAGADO):
             t["pagos"][params[1]].update(estado="pagado", stripe_charge_id=params[0])
         elif sql == norm(compras.SQL_PEDIDO_ENTREGADO):
-            if t["pedidos"][params[0]]["estado"] in ("pendiente", "fallido", "cancelado"):
+            if t["pedidos"][params[0]]["estado"] in ("pendiente", "fallido", "cancelado", "vencido"):
                 t["pedidos"][params[0]]["estado"] = "entregado"
         elif sql == norm(compras.SQL_PAGO_FALLIDO):
             self._si(t["pagos"][params[0]], "pendiente", "fallido")
@@ -160,6 +166,8 @@ class CursorFalso:
             self._si(t["pagos"][params[0]], "pendiente", "vencido")
         elif sql == norm(compras.SQL_PEDIDO_CANCELADO):
             self._si(t["pedidos"][params[0]], "pendiente", "cancelado")
+        elif sql == norm(compras.SQL_PEDIDO_VENCIDO):
+            self._si(t["pedidos"][params[0]], "pendiente", "vencido")
         else:
             raise AssertionError(f"consulta no prevista: {sql}")
 
@@ -188,9 +196,12 @@ class StripeFalso:
     def __init__(self):
         self.creados = []           # (params, options) de cada cobro creado DE VERDAD
         self.por_clave = {}         # clave de idempotencia -> cobro (Stripe devuelve el mismo)
+        self.intentos = {}          # id -> cobro tal como Stripe lo tendría (con su `status` y su `next_action`)
+        self.clientes = []          # (params, options) de cada cliente creado
         self.cancelados = []
         self.falla = False
         self.payment_intents = self
+        self.customers = ClientesFalsos(self)
 
     def create(self, params, options=None):
         if self.falla:
@@ -198,20 +209,47 @@ class StripeFalso:
         clave = (options or {}).get("idempotency_key")
         if clave in self.por_clave:
             return ObjetoStripe(self.por_clave[clave])
-        intento = {"id": f"pi_test_{len(self.creados) + 1}", "client_secret": f"pi_test_{len(self.creados) + 1}_secret_xyz"}
+        n = len(self.creados) + 1
+        intento = {"id": f"pi_test_{n}", "client_secret": f"pi_test_{n}_secret_xyz", "status": "requires_payment_method"}
+        tipos = params.get("allowed_payment_method_types")
+        if params.get("confirm") and tipos == ["oxxo"]:
+            intento["status"] = "requires_action"
+            intento["next_action"] = {"type": "oxxo_display_details", "oxxo_display_details": {
+                "number": "12345678901234", "hosted_voucher_url": f"https://payments.stripe.com/oxxo/voucher/test_{n}",
+                "expires_after": int(time.time()) + 5 * 86400}}
+        elif params.get("confirm") and tipos == ["customer_balance"]:
+            intento["status"] = "requires_action"
+            intento["next_action"] = {"type": "display_bank_transfer_instructions", "display_bank_transfer_instructions": {
+                "type": "mx_bank_transfer", "reference": "REF123", "hosted_instructions_url": f"https://payments.stripe.com/bank/test_{n}",
+                "financial_addresses": [{"type": "spei", "spei": {"clabe": "646180111812345678", "bank_name": "STP", "bank_code": "90646"}}]}}
         self.creados.append((params, options))
         self.por_clave[clave] = intento
+        self.intentos[intento["id"]] = intento
         return ObjetoStripe(intento)
 
     def retrieve(self, id_):
         if self.falla:
             raise RuntimeError("Stripe caído")
-        return ObjetoStripe({"id": id_, "client_secret": f"{id_}_secret_xyz"})
+        return ObjetoStripe(copy.deepcopy(self.intentos.get(id_, {"id": id_, "client_secret": f"{id_}_secret_xyz"})))
 
     def cancel(self, id_):
         if self.falla:
             raise RuntimeError("no se pudo cancelar")
         self.cancelados.append(id_)
+        if id_ in self.intentos:
+            self.intentos[id_]["status"] = "canceled"
+            self.intentos[id_].pop("next_action", None)
+
+
+class ClientesFalsos:
+    def __init__(self, stripe):
+        self.stripe = stripe
+
+    def create(self, params, options=None):
+        if self.stripe.falla:
+            raise RuntimeError("Stripe caído")
+        self.stripe.clientes.append((params, options))
+        return ObjetoStripe({"id": f"cus_test_{len(self.stripe.clientes)}"})
 
 
 # ---------------------------------------------------------------- entorno
@@ -237,9 +275,9 @@ def mundo(monkeypatch):
     return type("M", (), {"cliente": TestClient(app), "base": base, "stripe": stripe, "sesion": sesion})
 
 
-def comprar(mundo, clave=CLAVE, publicacion=PUBLICACION, encabezados=True):
+def comprar(mundo, clave=CLAVE, publicacion=PUBLICACION, encabezados=True, metodo="tarjeta", **extra):
     cabeza = {"Idempotency-Key": clave} if encabezados else {}
-    return mundo.cliente.post("/pagos/compras", json={"publicacion_id": publicacion, "metodo": "tarjeta"}, headers=cabeza)
+    return mundo.cliente.post("/pagos/compras", json={"publicacion_id": publicacion, "metodo": metodo, **extra}, headers=cabeza)
 
 
 def aviso(tipo, id_intento="pi_test_1", **objeto):
@@ -440,7 +478,7 @@ def test_el_estado_de_la_compra_solo_dice_pagado_cuando_el_servidor_lo_confirma(
     pedido_id = comprar(mundo).json()["pedido_id"]
     r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
     assert r.status_code == 200
-    assert r.json() == {"pedido_id": pedido_id, "estado": "pendiente", "pago_estado": "pendiente",
+    assert r.json() == {"pedido_id": pedido_id, "estado": "pendiente", "pago_estado": "pendiente", "metodo": "tarjeta",
                         "total_centavos": 27000, "pagado": False}         # la hoja se cerró, pero Stripe aún no avisó
     procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn"))
     r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
@@ -553,8 +591,8 @@ def test_con_pagos_apagados_responde_503(mundo, monkeypatch):
     assert mundo.base.pedidos == {}
 
 
-def test_un_metodo_que_todavia_no_existe_se_rechaza(mundo):
-    r = mundo.cliente.post("/pagos/compras", json={"publicacion_id": PUBLICACION, "metodo": "oxxo"},
+def test_un_metodo_que_no_existe_se_rechaza(mundo):
+    r = mundo.cliente.post("/pagos/compras", json={"publicacion_id": PUBLICACION, "metodo": "bitcoin"},
                            headers={"Idempotency-Key": CLAVE})
     assert r.status_code == 422 and mundo.stripe.creados == []
 
@@ -567,7 +605,7 @@ def test_una_publicacion_con_id_invalido_da_422(mundo):
 
 def test_la_respuesta_no_trae_datos_de_la_vendedora(mundo):
     cuerpo = comprar(mundo).json()
-    assert set(cuerpo) == {"pedido_id", "pago_id", "payment_intent_id", "moneda", "precio_centavos",
+    assert set(cuerpo) == {"pedido_id", "pago_id", "payment_intent_id", "metodo", "moneda", "precio_centavos",
                            "comision_centavos", "total_centavos", "client_secret"}
 
 
@@ -578,3 +616,360 @@ def test_los_manejadores_estan_conectados_al_webhook():
     assert m["payment_intent.succeeded"] is compras.pago_confirmado
     assert m["payment_intent.payment_failed"] is compras.pago_fallido
     assert m["payment_intent.canceled"] is compras.pago_cancelado
+
+
+# ================================================================ OXXO y transferencia (13.8a)
+
+NOMBRE = "Ana Pérez Núñez"
+CORREO = "ana.perez@example.com"
+OXXO_DATOS = {"nombre": NOMBRE, "correo": CORREO}
+
+
+def oxxo(mundo, clave=CLAVE, **extra):
+    return comprar(mundo, clave=clave, metodo="oxxo", **{**OXXO_DATOS, **extra})
+
+
+def transferencia(mundo, clave=CLAVE, **extra):
+    return comprar(mundo, clave=clave, metodo="transferencia", **extra)
+
+
+def poner_precio(mundo, precio):
+    mundo.base.estado["publicaciones"][PUBLICACION]["precio"] = Decimal(precio)
+
+
+def vencimiento_en(mundo, dias):
+    """Mueve la fecha de vencimiento del único pago a `dias` días de ahora (negativo = ya pasó)."""
+    unico(mundo.base.pagos)["vence_en"] = datetime.now(timezone.utc) + timedelta(days=dias)
+
+
+# ---------------------------------------------------------------- OXXO: la ficha
+
+def test_oxxo_deja_el_pedido_pendiente_y_devuelve_la_ficha_con_la_referencia(mundo):
+    r = oxxo(mundo)
+    assert r.status_code == 200, r.text
+    cuerpo = r.json()
+    assert cuerpo["metodo"] == "oxxo" and cuerpo["estado"] == "pendiente"
+    assert cuerpo["instrucciones"]["tipo"] == "oxxo"
+    assert cuerpo["instrucciones"]["referencia"] == "12345678901234"
+    assert cuerpo["instrucciones"]["url"].startswith("https://payments.stripe.com/oxxo/")
+    assert (cuerpo["precio_centavos"], cuerpo["comision_centavos"], cuerpo["total_centavos"]) == (25000, 2000, 27000)
+    assert "client_secret" not in cuerpo                       # la app no confirma nada: solo muestra la ficha
+
+    pedido, pago = unico(mundo.base.pedidos), unico(mundo.base.pagos)
+    assert pedido["estado"] == "pendiente" and pago["estado"] == "pendiente" and pago["metodo"] == "oxxo"
+    assert pago["stripe_payment_intent_id"] == "pi_test_1"
+
+
+def test_la_ficha_de_oxxo_vence_a_los_5_dias_y_se_guarda_ese_vencimiento(mundo):
+    params_antes = time.time()
+    r = oxxo(mundo)
+    params, _ = mundo.stripe.creados[0]
+    assert params["payment_method_options"] == {"oxxo": {"expires_after_days": 5}}
+    vence = unico(mundo.base.pagos)["vence_en"]
+    assert abs(vence.timestamp() - (params_antes + 5 * 86400)) < 60
+    assert r.json()["vence_en"] == vence.isoformat()
+
+
+def test_oxxo_se_cobra_con_el_total_y_pide_a_stripe_la_ficha_ya_confirmada(mundo):
+    oxxo(mundo)
+    params, opciones = mundo.stripe.creados[0]
+    assert params["amount"] == 27000 and params["currency"] == "mxn"
+    assert params["allowed_payment_method_types"] == ["oxxo"] and params["confirm"] is True
+    assert "payment_method_types" not in params and "automatic_payment_methods" not in params
+    assert params["payment_method_data"] == {"type": "oxxo", "billing_details": {"name": NOMBRE, "email": CORREO}}
+    pedido, pago = unico(mundo.base.pedidos), unico(mundo.base.pagos)
+    assert params["metadata"] == {"pedido_id": pedido["id"], "pago_id": pago["id"]}
+    assert params["transfer_group"] == f"pedido_{pedido['id']}"
+    assert opciones == {"idempotency_key": f"compra-{COMPRADORA}-{CLAVE}"}
+
+
+@pytest.mark.parametrize("extra", [
+    {"nombre": None}, {"nombre": ""}, {"nombre": "   "}, {"nombre": "x" * 101},
+    {"correo": None}, {"correo": ""}, {"correo": "sin-arroba"}, {"correo": "a@b"}, {"correo": "a b@c.com"},
+])
+def test_oxxo_sin_nombre_o_con_un_correo_invalido_da_422_y_no_crea_nada(mundo, extra):
+    r = oxxo(mundo, **extra)
+    assert r.status_code == 422
+    assert mundo.base.pedidos == {} and mundo.base.pagos == {} and mundo.stripe.creados == []
+
+
+def test_oxxo_sin_ninguno_de_los_dos_datos_da_422(mundo):
+    r = comprar(mundo, metodo="oxxo")
+    assert r.status_code == 422 and mundo.stripe.creados == []
+
+
+def test_el_nombre_y_el_correo_no_se_guardan_ni_se_devuelven_ni_se_escriben_en_el_log(mundo, caplog):
+    with caplog.at_level(logging.DEBUG):
+        r = oxxo(mundo)
+        mundo.stripe.falla = True
+        oxxo(mundo, clave="55555555-5555-5555-5555-555555555555")        # una falla de Stripe también se registra
+        mundo.stripe.falla = False
+        mundo.cliente.get(f"/pagos/compras/{r.json()['pedido_id']}")
+    for dato in (NOMBRE, CORREO, "Pérez", "ana.perez"):
+        assert dato not in r.text
+        assert dato not in str(mundo.base.estado)               # ni en pedidos, pagos ni en la respuesta guardada
+        assert dato not in caplog.text
+    assert not any(dato in " ".join(mundo.base.consultas) for dato in (NOMBRE, CORREO))
+
+
+def test_nombre_y_correo_solo_se_usan_con_oxxo(mundo):
+    comprar(mundo, metodo="tarjeta", **OXXO_DATOS)
+    params, _ = mundo.stripe.creados[0]
+    assert NOMBRE not in str(params) and CORREO not in str(params)
+
+
+# ---------------------------------------------------------------- OXXO: reglas de monto (13.6)
+
+def test_oxxo_menor_a_10_pesos_se_rechaza(mundo):
+    poner_precio(mundo, "9.25")                       # 925 + 74 = $9.99
+    r = oxxo(mundo)
+    assert r.status_code == 422 and "OXXO" in r.json()["detail"] and "10.00" in r.json()["detail"]
+    assert mundo.base.pedidos == {} and mundo.stripe.creados == []
+
+
+def test_oxxo_justo_en_10_pesos_se_acepta(mundo):
+    poner_precio(mundo, "9.26")                       # 926 + 74 = $10.00
+    assert oxxo(mundo).status_code == 200
+
+
+def test_oxxo_mayor_a_10_mil_pesos_se_rechaza_pero_tarjeta_y_transferencia_si_pasan(mundo):
+    poner_precio(mundo, "9259.27")                    # 925927 + 74074 = $10,000.01
+    r = oxxo(mundo)
+    assert r.status_code == 422 and "10,000.00" in r.json()["detail"]
+    assert mundo.base.pedidos == {} and mundo.stripe.creados == []
+    assert comprar(mundo, clave=str(uuid.uuid4())).status_code == 200                        # tarjeta
+    assert transferencia(mundo, clave=str(uuid.uuid4())).status_code == 200                  # transferencia
+
+
+def test_oxxo_justo_en_10_mil_pesos_se_acepta(mundo):
+    poner_precio(mundo, "9259.26")                    # 925926 + 74074 = $10,000.00
+    r = oxxo(mundo)
+    assert r.status_code == 200 and r.json()["total_centavos"] == 1_000_000
+
+
+def test_transferencia_menor_a_10_pesos_se_rechaza(mundo):
+    poner_precio(mundo, "5.00")
+    r = transferencia(mundo)
+    assert r.status_code == 422 and "10.00" in r.json()["detail"]
+    assert mundo.base.pedidos == {} and mundo.stripe.clientes == [] and mundo.stripe.creados == []
+
+
+# ---------------------------------------------------------------- OXXO: confirmación, vencimiento
+
+def test_oxxo_se_marca_pagado_solo_cuando_stripe_avisa(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()["pagado"] is False        # tiene ficha, aún no paga
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn",
+                                                    latest_charge="ch_oxxo"))
+    pedido, pago = unico(mundo.base.pedidos), unico(mundo.base.pagos)
+    assert pedido["estado"] == "entregado" and pago["estado"] == "pagado" and pago["stripe_charge_id"] == "ch_oxxo"
+    estado = mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()
+    assert estado["pagado"] is True and estado["instrucciones"] is None
+
+
+def test_oxxo_pagado_con_un_monto_distinto_no_se_confirma(mundo):
+    oxxo(mundo)
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=26000, currency="mxn"))
+    assert unico(mundo.base.pagos)["estado"] == "pendiente" and unico(mundo.base.pedidos)["estado"] == "pendiente"
+
+
+@pytest.mark.parametrize("hacer,tipo,manejador", [
+    (oxxo, "payment_intent.payment_failed", compras.pago_fallido),     # OXXO avisa así que la ficha venció
+    (oxxo, "payment_intent.canceled", compras.pago_cancelado),
+    (transferencia, "payment_intent.payment_failed", compras.pago_fallido),
+    (transferencia, "payment_intent.canceled", compras.pago_cancelado),
+])
+def test_si_la_ficha_vence_el_pago_y_el_pedido_quedan_vencidos(mundo, hacer, tipo, manejador):
+    hacer(mundo)
+    procesar(mundo, manejador, aviso(tipo))
+    assert unico(mundo.base.pagos)["estado"] == "vencido"
+    assert unico(mundo.base.pedidos)["estado"] == "vencido"            # no «fallido» ni «cancelado»
+
+
+def test_un_pago_que_llega_despues_de_vencer_la_ficha_se_respeta(mundo):
+    oxxo(mundo)
+    procesar(mundo, compras.pago_fallido, aviso("payment_intent.payment_failed"))
+    assert unico(mundo.base.pedidos)["estado"] == "vencido"
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn"))
+    assert unico(mundo.base.pedidos)["estado"] == "entregado" and unico(mundo.base.pagos)["estado"] == "pagado"
+
+
+def test_un_aviso_de_vencimiento_tardio_no_deshace_un_pago_confirmado(mundo):
+    oxxo(mundo)
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn"))
+    procesar(mundo, compras.pago_fallido, aviso("payment_intent.payment_failed"))
+    procesar(mundo, compras.pago_cancelado, aviso("payment_intent.canceled"))
+    assert unico(mundo.base.pedidos)["estado"] == "entregado" and unico(mundo.base.pagos)["estado"] == "pagado"
+
+
+def test_si_el_aviso_de_vencimiento_no_llega_el_pedido_vence_al_consultarlo(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    vencimiento_en(mundo, -4)                                           # pasaron más de los 3 días de gracia
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.status_code == 200 and r.json()["estado"] == "vencido" and r.json()["pagado"] is False
+    assert r.json()["instrucciones"] is None
+    assert unico(mundo.base.pagos)["estado"] == "vencido"
+    assert mundo.stripe.cancelados == ["pi_test_1"]                     # la ficha ya no se puede pagar
+
+
+def test_una_ficha_recien_vencida_todavia_espera_por_si_pagaron_el_ultimo_dia(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    vencimiento_en(mundo, -1)                                           # venció ayer: dentro de la gracia
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.json()["estado"] == "pendiente" and mundo.stripe.cancelados == []
+
+
+def test_el_vencimiento_por_nuestra_cuenta_respeta_un_cobro_que_stripe_ya_confirmo(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    vencimiento_en(mundo, -4)
+    mundo.stripe.intentos["pi_test_1"]["status"] = "succeeded"          # pagó pero su aviso aún no llega
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.json()["estado"] == "pendiente" and mundo.stripe.cancelados == []
+    assert unico(mundo.base.pagos)["estado"] == "pendiente"
+
+
+def test_si_stripe_no_responde_el_pedido_no_se_vence_y_la_consulta_no_truena(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    vencimiento_en(mundo, -4)
+    mundo.stripe.falla = True
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.status_code == 200 and r.json()["estado"] == "pendiente"
+    mundo.stripe.falla = False
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()["estado"] == "vencido"      # se reintenta solo
+
+
+def test_la_tarjeta_no_se_vence_por_la_regla_de_las_fichas(mundo):
+    pedido_id = comprar(mundo).json()["pedido_id"]
+    unico(mundo.base.pagos)["vence_en"] = datetime.now(timezone.utc) - timedelta(days=30)
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()["estado"] == "pendiente"
+
+
+# ---------------------------------------------------------------- OXXO y transferencia: consultar, cancelar, reintentar
+
+def test_la_consulta_vuelve_a_dar_la_ficha_mientras_espera_el_pago(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()
+    assert r["metodo"] == "oxxo" and r["estado"] == "pendiente" and r["pago_estado"] == "pendiente"
+    assert r["instrucciones"]["referencia"] == "12345678901234" and r["vence_en"] is not None
+
+
+def test_si_stripe_falla_la_consulta_sigue_dando_el_estado_sin_la_ficha(mundo):
+    pedido_id = oxxo(mundo).json()["pedido_id"]
+    mundo.stripe.falla = True
+    r = mundo.cliente.get(f"/pagos/compras/{pedido_id}")
+    assert r.status_code == 200 and r.json()["instrucciones"] is None and r.json()["estado"] == "pendiente"
+
+
+@pytest.mark.parametrize("hacer", [oxxo, transferencia])
+def test_una_ficha_no_se_cancela_desde_la_app(mundo, hacer):
+    pedido_id = hacer(mundo).json()["pedido_id"]
+    r = mundo.cliente.post(f"/pagos/compras/{pedido_id}/cancelar")
+    assert r.status_code == 409
+    assert mundo.stripe.cancelados == [] and unico(mundo.base.pedidos)["estado"] == "pendiente"
+
+
+@pytest.mark.parametrize("hacer,tipo", [(oxxo, "oxxo"), (transferencia, "transferencia")])
+def test_reintentar_con_la_misma_clave_devuelve_la_misma_ficha_sin_crear_otro_cobro(mundo, hacer, tipo):
+    primera = hacer(mundo).json()
+    segunda = hacer(mundo)
+    assert segunda.status_code == 200
+    assert segunda.json() == primera and primera["instrucciones"]["tipo"] == tipo
+    assert len(mundo.base.pedidos) == 1 and len(mundo.stripe.creados) == 1
+
+
+def test_si_stripe_falla_al_crear_la_ficha_no_queda_nada_y_se_puede_reintentar(mundo):
+    mundo.stripe.falla = True
+    r = oxxo(mundo)
+    assert r.status_code == 502 and "sk_test" not in r.text and NOMBRE not in r.text
+    assert mundo.base.pedidos == {} and mundo.base.pagos == {} and mundo.base.ops == {}
+    mundo.stripe.falla = False
+    assert oxxo(mundo).status_code == 200 and len(mundo.base.pedidos) == 1
+
+
+def test_si_stripe_no_devuelve_la_ficha_no_se_deja_un_pedido_a_medias(mundo):
+    original = mundo.stripe.create
+
+    def sin_ficha(params, options=None):
+        resultado = original(params, options)
+        mundo.stripe.intentos[resultado["id"]].pop("next_action", None)
+        return resultado
+    mundo.stripe.create = sin_ficha
+    r = oxxo(mundo)
+    assert r.status_code == 502 and mundo.base.pedidos == {} and mundo.base.pagos == {}
+
+
+# ---------------------------------------------------------------- transferencia
+
+def test_transferencia_deja_el_pedido_pendiente_y_devuelve_las_instrucciones(mundo):
+    r = transferencia(mundo)
+    assert r.status_code == 200, r.text
+    cuerpo = r.json()
+    assert cuerpo["metodo"] == "transferencia" and cuerpo["estado"] == "pendiente"
+    assert cuerpo["instrucciones"] == {"tipo": "transferencia", "clabe": "646180111812345678", "banco": "STP",
+                                       "referencia": "REF123", "url": "https://payments.stripe.com/bank/test_1"}
+    assert "client_secret" not in cuerpo
+    assert unico(mundo.base.pedidos)["estado"] == "pendiente"
+    pago = unico(mundo.base.pagos)
+    assert pago["estado"] == "pendiente" and pago["metodo"] == "transferencia"
+    assert abs((pago["vence_en"] - datetime.now(timezone.utc)).total_seconds() - 3 * 86400) < 60
+
+
+def test_transferencia_usa_un_cliente_sin_datos_personales_y_pide_la_cuenta_mexicana(mundo):
+    transferencia(mundo)
+    (params_cliente, opciones_cliente), = mundo.stripe.clientes
+    pedido, pago = unico(mundo.base.pedidos), unico(mundo.base.pagos)
+    assert params_cliente == {"metadata": {"pedido_id": pedido["id"], "pago_id": pago["id"]}}
+    assert opciones_cliente == {"idempotency_key": f"cliente-{COMPRADORA}-{CLAVE}"}
+    params, opciones = mundo.stripe.creados[0]
+    assert params["customer"] == "cus_test_1" and params["amount"] == 27000 and params["currency"] == "mxn"
+    assert params["allowed_payment_method_types"] == ["customer_balance"] and params["confirm"] is True
+    assert "payment_method_types" not in params and "automatic_payment_methods" not in params
+    assert params["payment_method_data"] == {"type": "customer_balance"}
+    assert params["payment_method_options"] == {"customer_balance": {
+        "funding_type": "bank_transfer", "bank_transfer": {"type": "mx_bank_transfer"}}}
+    assert params["transfer_group"] == f"pedido_{pedido['id']}"
+    assert opciones == {"idempotency_key": f"compra-{COMPRADORA}-{CLAVE}"}
+
+
+def test_transferencia_no_pide_ni_envia_nombre_ni_correo(mundo):
+    transferencia(mundo, **OXXO_DATOS)
+    assert NOMBRE not in str(mundo.stripe.clientes) and CORREO not in str(mundo.stripe.clientes)
+    assert NOMBRE not in str(mundo.stripe.creados) and CORREO not in str(mundo.stripe.creados)
+    assert transferencia(mundo, clave=str(uuid.uuid4())).status_code == 200            # y sin ellos también funciona
+
+
+def test_transferencia_se_confirma_por_el_webhook(mundo):
+    pedido_id = transferencia(mundo).json()["pedido_id"]
+    procesar(mundo, compras.pago_confirmado, aviso("payment_intent.succeeded", amount_received=27000, currency="mxn",
+                                                    latest_charge="ch_spei"))
+    assert unico(mundo.base.pedidos)["estado"] == "entregado" and unico(mundo.base.pagos)["estado"] == "pagado"
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()["pagado"] is True
+
+
+def test_transferencia_vence_por_nuestra_cuenta_si_no_llega_el_aviso(mundo):
+    pedido_id = transferencia(mundo).json()["pedido_id"]
+    vencimiento_en(mundo, -4)
+    assert mundo.cliente.get(f"/pagos/compras/{pedido_id}").json()["estado"] == "vencido"
+    assert mundo.stripe.cancelados == ["pi_test_1"]
+
+
+# ---------------------------------------------------------------- lo que no cambia
+
+def test_oxxo_y_transferencia_no_son_abandonadas_por_la_regla_de_las_2_horas_de_tarjeta(mundo):
+    oxxo(mundo)
+    unico(mundo.base.pagos)["horas"] = 50
+    assert comprar(mundo, clave=str(uuid.uuid4())).status_code == 200     # la compra de otra clave corre el barrido
+    assert [p["estado"] for p in mundo.base.pagos.values() if p["metodo"] == "oxxo"] == ["pendiente"]
+
+
+def test_una_ficha_pendiente_no_bloquea_la_publicacion(mundo):
+    oxxo(mundo)
+    assert comprar(mundo, clave=str(uuid.uuid4())).status_code == 200
+    assert len(mundo.base.pedidos) == 2
+
+
+def test_la_respuesta_de_oxxo_no_trae_datos_de_la_vendedora(mundo):
+    cuerpo = oxxo(mundo).json()
+    assert set(cuerpo) == {"pedido_id", "pago_id", "payment_intent_id", "metodo", "moneda", "precio_centavos",
+                           "comision_centavos", "total_centavos", "vence_en", "estado", "instrucciones"}
+    assert VENDEDORA not in str(cuerpo)

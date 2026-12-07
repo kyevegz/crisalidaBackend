@@ -101,7 +101,7 @@ Algunas variantes útiles:
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
-| `test_compras.py` | Compra con tarjeta: pago exitoso, tarjeta rechazada, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
+| `test_compras.py` | Compra con tarjeta, OXXO y transferencia: pago exitoso, tarjeta rechazada, pedido pendiente / pagado / vencido, OXXO fuera de rango, nombre y correo que no se guardan, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
 | `test_cuentas_stripe.py` | Cuentas de vendedoras: sin cuenta, pendiente y verificada, el aviso `account.updated`, que a Stripe solo se mande lo mínimo y los permisos. Usa un Stripe falso. |
 | `test_filtros_retos.py`, `test_seguridad.py`, `test_tarifa.py` | Filtros de seguridad de los retos, PIN/tokens/cifrado y tarifa del marketplace. |
 
@@ -250,19 +250,29 @@ Para recibir dinero, cada vendedora se verifica con Stripe. **Crisálida no ve n
 - Necesita la variable `PAGOS_URL_BASE` (ver arriba). Para recibir `account.updated` de cuentas conectadas, el endpoint del webhook en Stripe debe escuchar también **eventos de cuentas conectadas** (ver `STRIPE_WEBHOOK_SECRET_CONNECT`).
 - Para probar: con `stripe listen` corriendo, una vendedora de prueba pide su enlace, abre la página de Stripe y usa los datos de prueba que Stripe indica ahí (nunca datos reales).
 
-#### Compra con tarjeta (`POST /pagos/compras`)
+#### Compra con tarjeta, OXXO o transferencia (`POST /pagos/compras`)
 
-La compradora paga con tarjeta o Google Pay. Los datos de la tarjeta van de la app directo a Stripe: **este servidor nunca los ve**.
+La compradora paga con tarjeta o Google Pay (13.7a), o con OXXO o transferencia (13.8a). Los datos de la tarjeta van de la app directo a Stripe: **este servidor nunca los ve**.
 
 | Ruta | Quién | Qué hace |
 |---|---|---|
-| `POST /pagos/compras` | Compradora | Crea el pedido, el pago y el cobro de Stripe con el total de `GET /pagos/desglose` y devuelve el `client_secret` para mostrar la hoja de pago. Cuerpo: `{"publicacion_id": "...", "metodo": "tarjeta"}`. |
-| `GET /pagos/compras/{pedido_id}` | Compradora | En qué va su compra (`estado`, `pago_estado`, `pagado`). La app lo consulta tras cerrar la hoja de pago: el resultado se muestra cuando el servidor confirma el pago, no cuando la hoja se cierra. |
-| `POST /pagos/compras/{pedido_id}/cancelar` | Compradora | Cancela el cobro y el pedido si siguen pendientes (la app lo llama al cerrar la hoja de pago sin pagar). |
+| `POST /pagos/compras` | Compradora | Crea el pedido, el pago y el cobro de Stripe con el total de `GET /pagos/desglose` y devuelve el `client_secret` para mostrar la hoja de pago. Cuerpo: `{"publicacion_id": "...", "metodo": "tarjeta" \| "oxxo" \| "transferencia"}`; para OXXO también `nombre` y `correo`. Tarjeta devuelve el `client_secret`; OXXO y transferencia devuelven `instrucciones` (la ficha) y no hay `client_secret`. |
+| `GET /pagos/compras/{pedido_id}` | Compradora | En qué va su compra (`estado`, `pago_estado`, `metodo`, `pagado`). La app lo consulta tras cerrar la hoja de pago: el resultado se muestra cuando el servidor confirma el pago, no cuando la hoja se cierra. En OXXO y transferencia, mientras espera el pago, trae también `instrucciones` y `vence_en`. |
+| `POST /pagos/compras/{pedido_id}/cancelar` | Compradora | Cancela el cobro y el pedido si siguen pendientes (la app lo llama al cerrar la hoja de pago sin pagar). Solo tarjeta: una ficha de OXXO o de transferencia no se cancela (`409`), vence sola. |
 
 - **`Idempotency-Key` es obligatorio** (un UUID por intento de compra). Reintentar con la misma clave devuelve el mismo pedido y **no cobra dos veces**; sin ella responde 422.
-- Respuestas: `403` compra de su propia publicación, `404` la publicación no existe o no se ve, `422` precio menor al mínimo ($10.00 con tarjeta), `502` Stripe no respondió, `503` pagos apagados.
+- Respuestas: `403` compra de su propia publicación, `404` la publicación no existe o no se ve, `422` el total no entra en las reglas del método ($10.00 mínimo; OXXO solo hasta $10,000.00) o faltan el nombre y el correo de OXXO, `502` Stripe no respondió, `503` pagos apagados.
 - **El pedido solo pasa a pagado cuando llega el webhook** `payment_intent.succeeded` (y su monto coincide con el calculado). Un pago rechazado (`payment_intent.payment_failed`) deja pedido y pago en `fallido`; un cobro cancelado (`payment_intent.canceled`) los deja en `cancelado` y `vencido`.
+
+**OXXO y transferencia (13.8a)** — se pagan después, así que el servidor maneja la espera:
+
+- **Al elegirlos** el pedido y el pago quedan `pendiente`, y la respuesta trae `instrucciones`. OXXO: `{"tipo": "oxxo", "referencia": "...", "url": "<página de Stripe con el código de barras>", "vence_en": "..."}`. Transferencia: `{"tipo": "transferencia", "clabe": "...", "banco": "...", "referencia": "...", "url": "..."}`. La ficha no se guarda en la base: se pide a Stripe cuando hace falta (en un reintento o al consultar el pedido).
+- **Vencimiento.** La ficha de OXXO vence a los **5 días** (el valor por defecto de Stripe; `DIAS_FICHA_OXXO` en `compras.py`, de 1 a 7). La transferencia, a los 3 (`DIAS_TRANSFERENCIA`, plazo de Crisálida). Al vencer, Stripe avisa (`payment_intent.payment_failed` en OXXO, `payment_intent.canceled`) y pago y pedido pasan a `vencido`. Si el aviso no llega, al consultar el pedido pasados 3 días de gracia (`DIAS_DE_GRACIA`) se cancela el cobro en Stripe y se marca `vencido`; la gracia es larga porque quien paga el último día en la tienda puede tardar días hábiles en confirmarse. Un pago que llega después de vencer se respeta.
+- **Confirmación.** Igual que la tarjeta: solo el webhook `payment_intent.succeeded` marca el pedido como pagado. OXXO, al siguiente día hábil de pagar en la tienda; transferencia, hasta 1 día hábil.
+- **Montos** (reglas de 13.6, sobre el total): OXXO de $10.00 a $10,000.00 ambos incluidos; transferencia desde $10.00.
+- **Datos personales.** OXXO necesita nombre y correo; llegan en la petición, se mandan a Stripe y **no se guardan en la base, no se devuelven y no se escriben en el log**. La transferencia no pide ninguno: se crea un cliente de Stripe vacío (solo con el id del pedido) para tener su CLABE.
+- **Dinero (para 13.9 y 13.10).** El dinero de OXXO tarda hasta 4 días hábiles en estar disponible y el de transferencia hasta 3: la transferencia a la vendedora debe usar `source_transaction` con el cargo (`pagos.stripe_charge_id`, que ya se guarda). OXXO **no se puede reembolsar ni disputar** en Stripe, y la transferencia bancaria no se revierte: la devolución de esos pagos es un proceso aparte (13.10).
+- **Para activarlos** en Stripe (modo de prueba): *Configuración → Métodos de pago* → activar **OXXO** y **Transferencias bancarias (México)**. Para probarlos, con `stripe listen` o el webhook de Render: en OXXO, Stripe simula el pago de la ficha en modo de prueba (el apartado «Probar tu integración» de su documentación de OXXO indica cómo; el aviso `payment_intent.succeeded` llega a los pocos minutos); en transferencia, en el panel de Stripe abre el cliente de ese pedido → *Métodos de pago* → *Agregar* → *Fondear saldo en efectivo (solo pruebas)* con el monto exacto del pedido.
 - Una publicación **no se bloquea** por un pago que falla o no se completa: comprar no aparta nada, y los pagos que nadie completa en 2 horas se cancelan solos la siguiente vez que alguien compra. Si después llega un pago exitoso de uno cancelado, se respeta (la compradora sí pagó).
 - Estados: pedido `pendiente → entregado` (pago confirmado) o `fallido` / `cancelado`; pago `pendiente → pagado` o `fallido` / `vencido`. El paso a `completado`/`liberado` (transferir a la vendedora) es del issue 13.9.
 - A Stripe se le manda solo el monto, la moneda (MXN), la referencia del pedido y el pago, y un `transfer_group`. Los métodos permitidos se piden con `allowed_payment_method_types` (Stripe ya no acepta `payment_method_types`); el `client_secret` no se guarda en la base.
@@ -287,7 +297,7 @@ Antes de desplegar hay que correr `sql/migraciones/020_pagos.sql` (crea la tabla
 | `pagos.py` | Configuración de Stripe (modo de prueba), `GET /pagos/config` y `GET /pagos/desglose/{publicacion_id}`. |
 | `calculo_pagos.py` | El cálculo de la comisión, el total y los métodos de pago disponibles (una sola función que usan el servidor y la app). No usa base de datos ni Stripe. |
 | `webhook_stripe.py` | `POST /pagos/webhook`: verifica la firma de Stripe, no procesa dos veces el mismo evento y reparte cada tipo a su manejador. |
-| `compras.py` | Compra con tarjeta: crea el pedido, el pago y el cobro de Stripe; cancelar una compra; y los manejadores del webhook que confirman, rechazan o cancelan el pago. |
+| `compras.py` | Compra con tarjeta, OXXO o transferencia: crea el pedido, el pago y el cobro de Stripe (o la ficha); consultar y cancelar una compra; vencimiento de fichas; y los manejadores del webhook que confirman, rechazan, cancelan o vencen el pago. |
 | `cuentas_stripe.py` | Cuentas de vendedoras en Stripe Connect: crea su cuenta, le da el enlace de registro y guarda si ya quedó verificada. |
 | `retos.py` | Retos y entregas. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
