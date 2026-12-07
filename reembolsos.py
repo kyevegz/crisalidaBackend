@@ -14,6 +14,8 @@ Los pagos de OXXO no se pueden reembolsar (Stripe no lo permite): la solicitud r
 Rutas
   POST /pagos/compras/{pedido_id}/reembolso   la compradora solicita (motivo + detalle opcional). 409 fuera de plazo.
   GET  /pagos/compras/{pedido_id}/reembolso   si puede solicitar, hasta cuándo y cómo va su solicitud.
+  GET  /pagos/compras                         «Mis compras» (13.10b): sus pedidos pagados, cada uno con lo anterior.
+  GET  /pagos/ventas/reembolsos               (vendedora, 13.10b) sus ventas con un reembolso en curso o recién hecho.
   GET  /admin/reembolsos                      (X-Admin-Key) solicitudes; por omisión las abiertas (solicitado y aprobado).
   POST /admin/reembolsos/{id}/aprobar         (X-Admin-Key) {"causa": "arrepentimiento" | "falla_vendedora"}.
   POST /admin/reembolsos/{id}/rechazar        (X-Admin-Key) {"motivo": "..."}.
@@ -42,7 +44,7 @@ from admin import equipo
 from avisos import avisar_publicadora
 from cuentas_stripe import _como_dict
 from db import obtener_conexion
-from dependencias import usuaria_compradora
+from dependencias import usuaria_compradora, usuaria_vendedora
 from pagos import ConfiguracionPagos, cliente_stripe, configuracion_o_503
 
 log = logging.getLogger("crisalida.pagos.reembolsos")
@@ -52,6 +54,7 @@ router_admin = APIRouter(prefix="/admin", tags=["Administración (equipo)"])
 
 DIAS_ARREPENTIMIENTO = 2
 DIAS_FALTA_DE_ENTREGA = 7
+DIAS_REEMBOLSO_VISIBLE_A_LA_VENDEDORA = 30     # un reembolso ya hecho se le sigue mostrando a la vendedora este tiempo
 MENSAJE_STRIPE = "No pudimos comunicarnos con Stripe. La solicitud sigue aprobada: vuelve a intentarlo en unos minutos"
 CODIGOS_SIN_SALDO = ("balance_insufficient", "insufficient_funds")
 ESTADOS_DE_LISTA = {"abiertas": ["solicitado", "aprobado"], "solicitado": ["solicitado"], "aprobado": ["aprobado"],
@@ -75,6 +78,28 @@ SQL_NUEVA_SOLICITUD = """INSERT INTO reembolsos (pago_id, pedido_id, solicitante
 SQL_PAGO_EN_REEMBOLSO = "UPDATE pagos SET reembolso_en_curso = true WHERE id = %s"
 SQL_PAGO_SIN_REEMBOLSO = "UPDATE pagos SET reembolso_en_curso = false WHERE id = %s"
 
+SQL_MIS_COMPRAS = """SELECT pe.id AS pedido_id, pe.estado AS pedido_estado, pu.titulo AS publicacion, uv.seudonimo AS vendedora,
+                            pa.metodo, pa.estado AS pago_estado, pa.precio_centavos, pa.comision_centavos, pa.total_centavos,
+                            pa.pagado_en, re.id AS reembolso_id, re.motivo, re.estado AS reembolso_estado,
+                            re.monto_reembolso_centavos, re.motivo_rechazo
+                       FROM pedidos pe
+                       JOIN pagos pa ON pa.pedido_id = pe.id
+                       LEFT JOIN publicaciones pu ON pu.id = pe.publicacion_id
+                       LEFT JOIN usuarias uv ON uv.id = pe.vendedora_id
+                       LEFT JOIN LATERAL (SELECT r.id, r.motivo, r.estado, r.monto_reembolso_centavos, r.motivo_rechazo
+                                            FROM reembolsos r WHERE r.pago_id = pa.id
+                                           ORDER BY r.solicitado_en DESC LIMIT 1) re ON true
+                      WHERE pe.compradora_id = %s AND pa.estado IN ('pagado', 'liberado', 'reembolsado')
+                      ORDER BY pa.pagado_en DESC NULLS LAST, pa.creado_en DESC LIMIT %s"""
+SQL_VENTAS_CON_REEMBOLSO = """SELECT pe.id AS pedido_id, pu.titulo AS publicacion, re.estado, re.causa, re.descuento_centavos,
+                                     re.solicitado_en, re.resuelto_en, pa.precio_centavos
+                                FROM reembolsos re
+                                JOIN pagos pa ON pa.id = re.pago_id
+                                JOIN pedidos pe ON pe.id = re.pedido_id
+                                LEFT JOIN publicaciones pu ON pu.id = pe.publicacion_id
+                               WHERE pe.vendedora_id = %s
+                                 AND (re.estado IN ('solicitado', 'aprobado') OR (re.estado = 'reembolsado' AND re.resuelto_en >= %s))
+                               ORDER BY re.solicitado_en DESC LIMIT %s"""
 SQL_LISTA = """SELECT re.id, re.pedido_id, re.pago_id, re.motivo, re.detalle, re.estado, re.causa, re.solicitado_en,
                       pa.metodo, pa.estado AS pago_estado, pa.precio_centavos, pa.comision_centavos, pa.total_centavos,
                       pa.pagado_en, (pa.stripe_transfer_id IS NOT NULL) AS ya_transferido,
@@ -215,18 +240,9 @@ def solicitar(pedido_id: str, datos: SolicitudIn, usuaria: dict = Depends(usuari
     return {"reembolso_id": str(nueva["id"]), "estado": "solicitado", "motivo": datos.motivo}
 
 
-@router.get("/pagos/compras/{pedido_id}/reembolso")
-def estado_del_reembolso(pedido_id: str, usuaria: dict = Depends(usuaria_compradora)):
-    """Si la compradora puede pedir el reembolso de su pedido, hasta cuándo, y cómo va su última solicitud."""
-    ahora = _ahora()
-    with obtener_conexion() as conn:
-        with conn.cursor() as cur:
-            cur.execute(SQL_ESTADO_PARA_REEMBOLSO, (pedido_id, usuaria["id"]))
-            fila = cur.fetchone()
-            if fila is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "Pedido no encontrado")
-            cur.execute(SQL_ULTIMA_SOLICITUD, (fila["pago_id"],))
-            ultima = cur.fetchone()
+def _evaluar(fila: dict, ultima: dict | None, ahora: datetime) -> dict:
+    """Lo que la app necesita saber de un pedido pagado: si puede pedir el reembolso (y si no, por qué), hasta cuándo y cómo
+    va su última solicitud. Lo usan el detalle de un pedido y «Mis compras»."""
     razon = razon_para_no_pedir(fila)
     limites = plazos(fila["pagado_en"]) if razon is None else None
     vigentes = [m for m, hasta in (limites or {}).items() if ahora <= hasta]
@@ -243,6 +259,67 @@ def estado_del_reembolso(pedido_id: str, usuaria: dict = Depends(usuaria_comprad
         "falta_de_entrega_hasta": _fecha_iso(limites["falta_de_entrega"]) if limites else None,
         "solicitud": _resumen(ultima),
     }
+
+
+@router.get("/pagos/compras/{pedido_id}/reembolso")
+def estado_del_reembolso(pedido_id: str, usuaria: dict = Depends(usuaria_compradora)):
+    """Si la compradora puede pedir el reembolso de su pedido, hasta cuándo, y cómo va su última solicitud."""
+    ahora = _ahora()
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(SQL_ESTADO_PARA_REEMBOLSO, (pedido_id, usuaria["id"]))
+            fila = cur.fetchone()
+            if fila is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Pedido no encontrado")
+            cur.execute(SQL_ULTIMA_SOLICITUD, (fila["pago_id"],))
+            ultima = cur.fetchone()
+    return _evaluar(fila, ultima, ahora)
+
+
+@router.get("/pagos/compras")
+def mis_compras(usuaria: dict = Depends(usuaria_compradora), limite: int = Query(50, ge=1, le=100)):
+    """«Mis compras»: los pedidos YA PAGADOS de la compradora, el más reciente primero, cada uno con el estado de su reembolso
+    (puede pedirlo, por qué no, hasta cuándo, cómo va su solicitud). Los pedidos sin pagar, vencidos o cancelados no aparecen."""
+    ahora = _ahora()
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(SQL_MIS_COMPRAS, (usuaria["id"], limite))
+            filas = cur.fetchall()
+    compras = []
+    for f in filas:
+        ultima = None
+        if f["reembolso_id"] is not None:
+            ultima = {"id": f["reembolso_id"], "motivo": f["motivo"], "estado": f["reembolso_estado"],
+                      "motivo_rechazo": f["motivo_rechazo"], "monto_reembolso_centavos": f["monto_reembolso_centavos"]}
+        compras.append({
+            "pedido_id": str(f["pedido_id"]), "publicacion": f["publicacion"], "vendedora": f["vendedora"],
+            "pedido_estado": f["pedido_estado"], "pago_estado": f["pago_estado"], "metodo": f["metodo"],
+            "precio_centavos": f["precio_centavos"], "comision_centavos": f["comision_centavos"],
+            "total_centavos": f["total_centavos"], "pagado_en": _fecha_iso(f["pagado_en"]),
+            **_evaluar(f, ultima, ahora)})
+    return {"compras": compras}
+
+
+@router.get("/pagos/ventas/reembolsos")
+def ventas_con_reembolso(usuaria: dict = Depends(usuaria_vendedora), limite: int = Query(30, ge=1, le=100)):
+    """Para la vendedora: sus ventas con un reembolso EN CURSO (solicitado o aprobado) o hecho en los últimos 30 días.
+    Es lo que le explica por qué un pago no le llega o se le revirtió. No trae nada de la compradora ni lo que escribió."""
+    ahora = _ahora()
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(SQL_VENTAS_CON_REEMBOLSO,
+                        (usuaria["id"], ahora - timedelta(days=DIAS_REEMBOLSO_VISIBLE_A_LA_VENDEDORA), limite))
+            filas = cur.fetchall()
+    ventas = []
+    for f in filas:
+        hecho = f["estado"] == "reembolsado"
+        ventas.append({
+            "pedido_id": str(f["pedido_id"]), "publicacion": f["publicacion"], "estado": f["estado"],
+            "en_curso": not hecho, "precio_centavos": f["precio_centavos"],
+            "causa": f["causa"] if hecho else None,
+            "descuento_centavos": (f["descuento_centavos"] or 0) if hecho else 0,
+            "solicitado_en": _fecha_iso(f["solicitado_en"]), "resuelto_en": _fecha_iso(f["resuelto_en"])})
+    return {"ventas": ventas}
 
 
 # ---------------------------------------------------------------- Stripe
