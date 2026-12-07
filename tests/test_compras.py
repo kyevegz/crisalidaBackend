@@ -254,6 +254,32 @@ class CursorFalso:
                                    "comision_centavos": pa["comision_centavos"], "total_centavos": pa["total_centavos"],
                                    "pagado_en": pa["pagado_en"], "ya_transferido": pa["stripe_transfer_id"] is not None,
                                    "publicacion": "Pulsera de chaquira", "compradora": "comprador", "vendedora": "vendedor"})
+        elif sql == norm(reembolsos.SQL_MIS_COMPRAS):
+            propios = [pa for pa in t["pagos"].values() if t["pedidos"][pa["pedido_id"]]["compradora_id"] == params[0]
+                       and pa["estado"] in ("pagado", "liberado", "reembolsado")]
+            propios.sort(key=lambda pa: pa["pagado_en"] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+            for pa in propios[:params[1]]:
+                pe = t["pedidos"][pa["pedido_id"]]
+                solicitudes = sorted((r for r in t["reembolsos"].values() if r["pago_id"] == pa["id"]), key=lambda r: r["solicitado_en"])
+                r = solicitudes[-1] if solicitudes else None
+                self.filas.append({
+                    "pedido_id": pe["id"], "pedido_estado": pe["estado"], "publicacion": "Pulsera de chaquira", "vendedora": "vendedor",
+                    "metodo": pa["metodo"], "pago_estado": pa["estado"], "precio_centavos": pa["precio_centavos"],
+                    "comision_centavos": pa["comision_centavos"], "total_centavos": pa["total_centavos"], "pagado_en": pa["pagado_en"],
+                    "reembolso_id": r["id"] if r else None, "motivo": r["motivo"] if r else None,
+                    "reembolso_estado": r["estado"] if r else None,
+                    "monto_reembolso_centavos": r["monto_reembolso_centavos"] if r else None,
+                    "motivo_rechazo": r["motivo_rechazo"] if r else None})
+        elif sql == norm(reembolsos.SQL_VENTAS_CON_REEMBOLSO):
+            for r in sorted(t["reembolsos"].values(), key=lambda r: r["solicitado_en"], reverse=True)[:params[2]]:
+                pa, pe = t["pagos"][r["pago_id"]], t["pedidos"][r["pedido_id"]]
+                if pe["vendedora_id"] != params[0]:
+                    continue
+                if r["estado"] in ("solicitado", "aprobado") or (r["estado"] == "reembolsado" and r["resuelto_en"] >= params[1]):
+                    self.filas.append({"pedido_id": pe["id"], "publicacion": "Pulsera de chaquira", "estado": r["estado"],
+                                       "causa": r["causa"], "descuento_centavos": r["descuento_centavos"],
+                                       "solicitado_en": r["solicitado_en"], "resuelto_en": r["resuelto_en"],
+                                       "precio_centavos": pa["precio_centavos"]})
         elif sql == norm(reembolsos.SQL_REEMBOLSO_A_RESOLVER):
             r = t["reembolsos"].get(params[0])
             if r:

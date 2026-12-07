@@ -20,6 +20,7 @@ from test_liberacion import CUENTA, T0, StripeLiberacion, nuevo_pago
 LLAVE = "k" * 32
 EQUIPO = {"x-admin-key": LLAVE}
 DIA = timedelta(days=1)
+OTRA_VENDEDORA = "55555555-5555-5555-5555-555555555555"
 TARIFA = 1272                      # lo que cobró Stripe por un pago de $270 con tarjeta nacional (3.6 % + $3.00 + IVA)
 
 
@@ -107,6 +108,8 @@ def mundo(monkeypatch):
     app.include_router(reembolsos.router_admin)
     sesion = {"id": COMPRADORA, "modo": "normal", "rol": "compradora"}
     app.dependency_overrides[dependencias.usuaria_compradora] = lambda: sesion
+    vendedora = {"id": VENDEDORA, "modo": "normal", "rol": "vendedora"}
+    app.dependency_overrides[dependencias.usuaria_vendedora] = lambda: vendedora
 
     def en(cuando):
         ahora["t"] = cuando
@@ -612,3 +615,88 @@ def test_una_venta_reembolsada_deja_de_contar_para_el_historial_de_la_vendedora(
     aprobar(mundo, solicitada(mundo, pedido_id))
     with mundo.base.conexion() as c:
         assert liberacion.fecha_de_liberacion(c.cursor(), VENDEDORA, T0) == T0 + 2 * DIA   # con 2 vuelve a ser «nueva»
+
+
+# ---------------------------------------------------------------- «Mis compras» y lo que ve la vendedora (13.10b)
+
+def test_mis_compras_trae_los_pedidos_pagados_con_su_estado_de_reembolso(mundo):
+    pedido_id, _ = pago_pagado(mundo)
+    (compra,) = mundo.cliente.get("/pagos/compras").json()["compras"]
+    assert compra["pedido_id"] == pedido_id and compra["publicacion"] == "Pulsera de chaquira" and compra["vendedora"] == "vendedor"
+    assert (compra["precio_centavos"], compra["comision_centavos"], compra["total_centavos"]) == (25000, 2000, 27000)
+    assert compra["puede_solicitar"] is True and compra["motivos_vigentes"] == ["arrepentimiento", "falta_de_entrega"]
+    assert compra["arrepentimiento_hasta"] == (T0 + 2 * DIA).isoformat() and compra["solicitud"] is None
+    assert compra["pagado_en"] == T0.isoformat()
+
+
+def test_mis_compras_no_trae_pedidos_sin_pagar_ni_de_otras_compradoras(mundo):
+    pago_pagado(mundo, estado="pendiente", pedido_estado="pendiente", pagado_en=None)
+    pago_pagado(mundo, estado="vencido", pedido_estado="vencido", pagado_en=None)
+    ajeno, _ = pago_pagado(mundo)
+    mundo.base.estado["pedidos"][ajeno]["compradora_id"] = "99999999-9999-9999-9999-999999999999"
+    assert mundo.cliente.get("/pagos/compras").json() == {"compras": []}
+
+
+def test_mis_compras_explica_por_que_no_se_puede_pedir(mundo):
+    oxxo, _ = pago_pagado(mundo, metodo="oxxo")
+    viejo, _ = pago_pagado(mundo, pagado_en=T0 - 20 * DIA)
+    por_id = {c["pedido_id"]: c for c in mundo.cliente.get("/pagos/compras").json()["compras"]}
+    assert por_id[oxxo]["puede_solicitar"] is False and "OXXO" in por_id[oxxo]["motivo_no"]
+    assert por_id[viejo]["puede_solicitar"] is False and "plazo" in por_id[viejo]["motivo_no"]
+
+
+def test_mis_compras_muestra_la_solicitud_y_el_motivo_del_rechazo(mundo):
+    pedido_id, _ = pago_pagado(mundo)
+    rid = solicitada(mundo, pedido_id)
+    (c,) = mundo.cliente.get("/pagos/compras").json()["compras"]
+    assert c["puede_solicitar"] is False and c["solicitud"]["estado"] == "solicitado"
+    mundo.cliente.post(f"/admin/reembolsos/{rid}/rechazar", json={"motivo": "Sí se entregó"}, headers=EQUIPO)
+    (c,) = mundo.cliente.get("/pagos/compras").json()["compras"]
+    assert c["solicitud"]["estado"] == "rechazado" and c["solicitud"]["motivo_rechazo"] == "Sí se entregó"
+    assert c["puede_solicitar"] is True
+
+
+def test_mis_compras_marca_las_reembolsadas(mundo):
+    pedido_id, _ = pago_pagado(mundo)
+    aprobar(mundo, solicitada(mundo, pedido_id))
+    (c,) = mundo.cliente.get("/pagos/compras").json()["compras"]
+    assert c["pedido_estado"] == "reembolsado" and c["pago_estado"] == "reembolsado" and c["puede_solicitar"] is False
+    assert c["solicitud"]["estado"] == "reembolsado" and c["solicitud"]["reembolsado_centavos"] == 25000
+
+
+def test_mis_compras_va_de_la_mas_reciente_a_la_mas_vieja(mundo):
+    viejo, _ = pago_pagado(mundo, pagado_en=T0 - 5 * DIA)
+    nuevo, _ = pago_pagado(mundo)
+    assert [c["pedido_id"] for c in mundo.cliente.get("/pagos/compras").json()["compras"]] == [nuevo, viejo]
+
+
+def test_la_vendedora_ve_el_reembolso_en_curso_sin_datos_de_la_compradora(mundo):
+    pedido_id, _ = pago_pagado(mundo)
+    solicitada(mundo, pedido_id)
+    (venta,) = mundo.cliente.get("/pagos/ventas/reembolsos").json()["ventas"]
+    assert venta["pedido_id"] == pedido_id and venta["estado"] == "solicitado" and venta["en_curso"] is True
+    assert venta["publicacion"] == "Pulsera de chaquira" and venta["precio_centavos"] == 25000
+    assert venta["causa"] is None and venta["descuento_centavos"] == 0
+    for dato in ("compradora", "detalle", "motivo", "total_centavos", "comision_centavos"):
+        assert dato not in venta
+
+
+def test_la_vendedora_ve_el_reembolso_hecho_y_lo_que_se_le_descontara(mundo):
+    pedido_id, _ = pago_pagado(mundo)
+    aprobar(mundo, solicitada(mundo, pedido_id, "falta_de_entrega"), "falla_vendedora")
+    (venta,) = mundo.cliente.get("/pagos/ventas/reembolsos").json()["ventas"]
+    assert venta["estado"] == "reembolsado" and venta["en_curso"] is False
+    assert venta["causa"] == "falla_vendedora" and venta["descuento_centavos"] == TARIFA
+
+
+def test_a_la_vendedora_no_le_salen_los_rechazados_ni_los_reembolsos_viejos_ni_los_de_otra(mundo):
+    p1, _ = pago_pagado(mundo)
+    mundo.cliente.post(f"/admin/reembolsos/{solicitada(mundo, p1)}/rechazar", json={"motivo": "No procede"}, headers=EQUIPO)
+    p2, _ = pago_pagado(mundo)
+    aprobar(mundo, solicitada(mundo, p2))
+    p3, _ = pago_pagado(mundo)
+    solicitada(mundo, p3)
+    mundo.base.estado["pedidos"][p3]["vendedora_id"] = OTRA_VENDEDORA
+    assert [v["pedido_id"] for v in mundo.cliente.get("/pagos/ventas/reembolsos").json()["ventas"]] == [p2]
+    mundo.en(T0 + 40 * DIA)
+    assert mundo.cliente.get("/pagos/ventas/reembolsos").json() == {"ventas": []}
