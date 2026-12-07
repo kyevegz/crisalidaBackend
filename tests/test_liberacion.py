@@ -89,7 +89,8 @@ def nuevo_pago(base, estado="pagado", retenido_hasta=T0 + DOS_DIAS, vendedora=VE
         "comision_centavos": precio * 8 // 100, "total_centavos": precio + precio * 8 // 100,
         "stripe_payment_intent_id": f"pi_{pago_id[:8]}", "stripe_charge_id": cargo, "horas": 0, "vence_en": None,
         "retenido_hasta": retenido_hasta, "reembolso_en_curso": False, "stripe_transfer_id": None,
-        "aviso_cuenta_en": None, "liberacion_revisada_en": None, "pagado_en": T0, "liberado_en": None, **extra}
+        "aviso_cuenta_en": None, "liberacion_revisada_en": None, "pagado_en": T0, "liberado_en": None,
+        "reembolsado_en": None, "stripe_refund_id": None, "tarifa_pasarela_centavos": None, **extra}
     return pedido_id, pago_id
 
 
@@ -182,7 +183,7 @@ def test_despues_del_plazo_transfiere_solo_el_precio_sin_la_comision(mundo):
     assert params["currency"] == "mxn" and params["destination"] == CUENTA
     assert params["source_transaction"] == "ch_test_1"
     assert params["transfer_group"] == f"pedido_{pedido_id}"
-    assert params["metadata"] == {"pedido_id": pedido_id, "pago_id": pago_id}
+    assert params["metadata"] == {"pedido_id": pedido_id, "pago_id": pago_id, "descuento_centavos": "0"}
     assert opciones == {"idempotency_key": f"liberar-{pago_id}"}
     pago, pedido = mundo.base.pagos[pago_id], mundo.base.pedidos[pedido_id]
     assert pago["estado"] == "liberado" and pago["stripe_transfer_id"] == "tr_test_1"
@@ -320,6 +321,69 @@ def test_si_otra_corrida_ya_lo_pago_se_omite(mundo):
     tarde = liberacion._liberar_uno(ConexionFalsa(mundo.base), mundo.stripe, pago_id, T0 + DOS_DIAS)
     assert tarde == ("omitido", None)
     assert len(mundo.stripe.creadas) == 1
+
+
+# ---------------------------------------------------------------- lo que la vendedora debe por reembolsos (13.10a)
+
+def con_deuda(base, centavos, vendedora=VENDEDORA, creado=0):
+    did = str(uuid.uuid4())
+    base.estado["descuentos"][did] = {"id": did, "vendedora_id": vendedora, "reembolso_id": str(uuid.uuid4()),
+                                      "monto_centavos": centavos, "saldo_centavos": centavos, "creado_en": creado}
+    return did
+
+
+def test_la_deuda_por_reembolsos_se_descuenta_del_pago(mundo):
+    deuda = con_deuda(mundo.base, 3000)
+    nuevo_pago(mundo.base)
+    correr(mundo, T0 + DOS_DIAS)
+    (params, _), = mundo.stripe.creadas
+    assert params["amount"] == 22000 and params["metadata"]["descuento_centavos"] == "3000"
+    assert mundo.base.estado["descuentos"][deuda]["saldo_centavos"] == 0
+
+
+def test_si_la_deuda_es_mayor_que_el_precio_no_se_transfiere_y_queda_el_resto(mundo):
+    deuda = con_deuda(mundo.base, 30000)
+    pedido_id, pago_id = nuevo_pago(mundo.base)
+    r = correr(mundo, T0 + DOS_DIAS)
+    assert r["liberados"] == 1 and mundo.stripe.creadas == []
+    assert mundo.base.estado["descuentos"][deuda]["saldo_centavos"] == 5000
+    pago = mundo.base.pagos[pago_id]
+    assert pago["estado"] == "liberado" and pago["stripe_transfer_id"] is None
+    assert mundo.base.pedidos[pedido_id]["estado"] == "completado"
+
+
+def test_se_descuenta_primero_la_deuda_mas_vieja(mundo):
+    vieja, nueva = con_deuda(mundo.base, 20000, creado=1), con_deuda(mundo.base, 20000, creado=2)
+    nuevo_pago(mundo.base)
+    correr(mundo, T0 + DOS_DIAS)
+    assert mundo.stripe.creadas == []                                    # 25000 de precio: se come toda la deuda de 20000 y 5000 de la otra
+    assert mundo.base.estado["descuentos"][vieja]["saldo_centavos"] == 0
+    assert mundo.base.estado["descuentos"][nueva]["saldo_centavos"] == 15000
+
+
+def test_la_deuda_de_otra_vendedora_no_se_descuenta(mundo):
+    deuda = con_deuda(mundo.base, 3000, vendedora=OTRA)
+    nuevo_pago(mundo.base)
+    correr(mundo, T0 + DOS_DIAS)
+    assert mundo.stripe.creadas[0][0]["amount"] == 25000
+    assert mundo.base.estado["descuentos"][deuda]["saldo_centavos"] == 3000
+
+
+def test_con_deuda_se_adopta_la_transferencia_ya_hecha_por_el_monto_descontado(mundo):
+    con_deuda(mundo.base, 3000)
+    pedido_id, pago_id = nuevo_pago(mundo.base)
+    mundo.stripe.transferencias.append({"id": "tr_ya_hecha", "amount": 22000, "destination": CUENTA,
+                                        "transfer_group": f"pedido_{pedido_id}", "reversed": False})
+    correr(mundo, T0 + DOS_DIAS)
+    assert mundo.stripe.creadas == [] and mundo.base.pagos[pago_id]["stripe_transfer_id"] == "tr_ya_hecha"
+
+
+def test_si_stripe_falla_la_deuda_no_se_descuenta(mundo):
+    deuda = con_deuda(mundo.base, 3000)
+    nuevo_pago(mundo.base)
+    mundo.stripe.falla = True
+    correr(mundo, T0 + DOS_DIAS)
+    assert mundo.base.estado["descuentos"][deuda]["saldo_centavos"] == 3000
 
 
 # ---------------------------------------------------------------- dinero disponible en el saldo

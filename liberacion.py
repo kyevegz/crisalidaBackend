@@ -14,8 +14,10 @@ Cuándo se transfiere (todo a la vez)
   4. La vendedora tiene su cuenta de Stripe VERIFICADA. Si no, el pago espera y se le avisa UNA vez por correo
      (si lo tiene verificado); en cuanto se verifique, la siguiente corrida lo transfiere.
 
-Qué se transfiere: solo el PRECIO (`precio_centavos`), sin la comisión de Crisálida. La transferencia lleva
-`source_transaction` (el cargo de la compradora) para que Stripe la ligue a ese cobro.
+Qué se transfiere: solo el PRECIO (`precio_centavos`), sin la comisión de Crisálida, MENOS lo que la vendedora le deba a
+Crisálida por reembolsos anteriores (`descuentos_vendedora`, issue 13.10a). La transferencia lleva `source_transaction`
+(el cargo de la compradora) para que Stripe la ligue a ese cobro. Si la deuda cubre todo el precio, no se transfiere nada:
+el pago queda «liberado» y la deuda baja.
 
 Nunca se paga dos veces el mismo pedido
   · cada pago se procesa en su propia transacción con la fila bloqueada (dos corridas a la vez no se pisan);
@@ -74,6 +76,10 @@ SQL_PAGO_A_LIBERAR = ("""SELECT pa.id, pa.pedido_id, pa.precio_centavos, pa.stri
                           FROM pagos pa JOIN pedidos pe ON pe.id = pa.pedido_id
                          WHERE pa.id = %s AND """ + _LISTO_PARA_LIBERAR + """
                            FOR UPDATE OF pa SKIP LOCKED""")
+SQL_DESCUENTOS_PENDIENTES = """SELECT id, saldo_centavos FROM descuentos_vendedora
+                                WHERE vendedora_id = %s AND saldo_centavos > 0 ORDER BY creado_en, id FOR UPDATE"""
+SQL_APLICAR_DESCUENTO = ("UPDATE descuentos_vendedora SET saldo_centavos = saldo_centavos - %s, actualizado_en = %s "
+                         "WHERE id = %s")
 SQL_REVISADO = "UPDATE pagos SET liberacion_revisada_en = %s WHERE id = %s"
 SQL_ESPERA_POR_CUENTA = ("UPDATE pagos SET liberacion_revisada_en = %s, aviso_cuenta_en = COALESCE(aviso_cuenta_en, %s) "
                          "WHERE id = %s")
@@ -128,15 +134,27 @@ def _transferencia_existente(stripe, pedido_id, cuenta: str, monto: int) -> str 
     return None
 
 
-def _transferir(stripe, pago: dict, cuenta: str) -> str:
-    """Crea la transferencia del PRECIO (sin comisión) a la cuenta de la vendedora y devuelve su id."""
+def aplicar_descuentos(precio_centavos: int, descuentos: list) -> tuple[int, list]:
+    """Cuánto se le transfiere de verdad a la vendedora y qué descuentos se usan: [(id, centavos)], de la deuda más vieja
+    a la más nueva. Nunca descuenta más que el precio."""
+    restante, usados = precio_centavos, []
+    for d in descuentos:
+        tomar = min(d["saldo_centavos"], restante)
+        if tomar > 0:
+            usados.append((d["id"], tomar))
+            restante -= tomar
+    return restante, usados
+
+
+def _transferir(stripe, pago: dict, cuenta: str, monto: int, descuento: int) -> str:
+    """Crea la transferencia a la cuenta de la vendedora (el precio menos sus descuentos) y devuelve su id."""
     params = {
-        "amount": pago["precio_centavos"],
+        "amount": monto,
         "currency": MONEDA.lower(),
         "destination": cuenta,
         "transfer_group": f"pedido_{pago['pedido_id']}",
         "source_transaction": pago["stripe_charge_id"],
-        "metadata": {"pedido_id": str(pago["pedido_id"]), "pago_id": str(pago["id"])},
+        "metadata": {"pedido_id": str(pago["pedido_id"]), "pago_id": str(pago["id"]), "descuento_centavos": str(descuento)},
     }
     transferencia = _como_dict(stripe.transfers.create(params, {"idempotency_key": f"liberar-{pago['id']}"}))
     return transferencia["id"]
@@ -168,8 +186,15 @@ def _liberar_uno(conn, stripe, pago_id, ahora: datetime):
                 cur.execute(SQL_REVISADO, (ahora, pago["id"]))
                 conn.commit()
                 return "aun_no_disponible", None
-            transferencia = (_transferencia_existente(stripe, pago["pedido_id"], cuenta, pago["precio_centavos"])
-                             or _transferir(stripe, pago, cuenta))
+            cur.execute(SQL_DESCUENTOS_PENDIENTES, (pago["vendedora_id"],))
+            monto, usados = aplicar_descuentos(pago["precio_centavos"], cur.fetchall())
+            if monto > 0:
+                transferencia = (_transferencia_existente(stripe, pago["pedido_id"], cuenta, monto)
+                                 or _transferir(stripe, pago, cuenta, monto, pago["precio_centavos"] - monto))
+            else:
+                transferencia = None             # la deuda cubrió todo el precio: no hay nada que mandar
+            for descuento_id, centavos in usados:
+                cur.execute(SQL_APLICAR_DESCUENTO, (centavos, ahora, descuento_id))
             cur.execute(SQL_PAGO_LIBERADO, (transferencia, ahora, pago["id"]))
             cur.execute(SQL_PEDIDO_COMPLETADO, (pago["pedido_id"],))
         conn.commit()

@@ -20,6 +20,7 @@ import compras
 import dependencias
 import liberacion
 import pagos
+import reembolsos
 import webhook_stripe
 
 SECRETA = "sk_" + "test_" + "a" * 24
@@ -41,7 +42,7 @@ class BaseFalsa:
     def __init__(self):
         self.estado = {
             "publicaciones": {PUBLICACION: {"usuaria_id": VENDEDORA, "precio": Decimal("250.00"), "visible": True}},
-            "pedidos": {}, "pagos": {}, "ops": {}, "cuentas": {},
+            "pedidos": {}, "pagos": {}, "ops": {}, "cuentas": {}, "reembolsos": {}, "descuentos": {},
         }
         self.consultas = []
 
@@ -135,7 +136,8 @@ class CursorFalso:
                                "total_centavos": params[5], "estado": "pendiente", "stripe_payment_intent_id": None,
                                "stripe_charge_id": None, "horas": 0, "vence_en": None, "retenido_hasta": None,
                                "reembolso_en_curso": False, "stripe_transfer_id": None, "aviso_cuenta_en": None,
-                               "liberacion_revisada_en": None, "pagado_en": None, "liberado_en": None}
+                               "liberacion_revisada_en": None, "pagado_en": None, "liberado_en": None,
+                               "reembolsado_en": None, "stripe_refund_id": None, "tarifa_pasarela_centavos": None}
             self.fila = {"id": gid}
         elif sql == norm(compras.SQL_GUARDAR_INTENTO):
             t["pagos"][params[1]]["stripe_payment_intent_id"] = params[0]
@@ -207,6 +209,91 @@ class CursorFalso:
                 pa.update(estado="liberado", stripe_transfer_id=params[0], liberado_en=params[1])
         elif sql == norm(liberacion.SQL_PEDIDO_COMPLETADO):
             self._si(t["pedidos"][params[0]], "entregado", "completado")
+        elif sql == norm(liberacion.SQL_DESCUENTOS_PENDIENTES):
+            pendientes = sorted((d for d in t["descuentos"].values() if d["vendedora_id"] == params[0] and d["saldo_centavos"] > 0),
+                                key=lambda d: d["creado_en"])
+            self.filas = [{"id": d["id"], "saldo_centavos": d["saldo_centavos"]} for d in pendientes]
+        elif sql == norm(liberacion.SQL_APLICAR_DESCUENTO):
+            t["descuentos"][params[2]]["saldo_centavos"] -= params[0]
+        # ---- reembolsos (reembolsos.py)
+        elif sql in (norm(reembolsos.SQL_PEDIDO_PARA_REEMBOLSO), norm(reembolsos.SQL_ESTADO_PARA_REEMBOLSO)):
+            propios = [pa for pa in t["pagos"].values() if t["pedidos"][pa["pedido_id"]]["id"] == params[0]
+                       and t["pedidos"][pa["pedido_id"]]["compradora_id"] == params[1]]
+            if propios:
+                pa = propios[-1]
+                self.fila = {"pedido_id": pa["pedido_id"], "pedido_estado": t["pedidos"][pa["pedido_id"]]["estado"],
+                             "pago_id": pa["id"], "metodo": pa["metodo"], "pago_estado": pa["estado"],
+                             "pagado_en": pa["pagado_en"], "precio_centavos": pa["precio_centavos"],
+                             "total_centavos": pa["total_centavos"]}
+        elif sql == norm(reembolsos.SQL_SOLICITUD_ABIERTA):
+            self.fila = next(({k: r[k] for k in ("id", "motivo", "estado")} for r in t["reembolsos"].values()
+                              if r["pago_id"] == params[0] and r["estado"] in ("solicitado", "aprobado")), None)
+        elif sql == norm(reembolsos.SQL_ULTIMA_SOLICITUD):
+            propias = [r for r in t["reembolsos"].values() if r["pago_id"] == params[0]]
+            self.fila = dict(propias[-1]) if propias else None
+        elif sql == norm(reembolsos.SQL_NUEVA_SOLICITUD):
+            assert not any(r["pago_id"] == params[0] and r["estado"] in ("solicitado", "aprobado") for r in t["reembolsos"].values()), \
+                "el índice único de la base no deja dos solicitudes abiertas"
+            rid = str(uuid.uuid4())
+            t["reembolsos"][rid] = {"id": rid, "pago_id": params[0], "pedido_id": params[1], "solicitante_id": params[2],
+                                    "motivo": params[3], "detalle": params[4], "estado": "solicitado", "causa": None,
+                                    "monto_reembolso_centavos": None, "tarifa_descontada_centavos": None,
+                                    "descuento_centavos": None, "motivo_rechazo": None, "stripe_refund_id": None,
+                                    "solicitado_en": params[5], "aprobado_en": None, "resuelto_en": None}
+            self.fila = {"id": rid}
+        elif sql == norm(reembolsos.SQL_PAGO_EN_REEMBOLSO):
+            t["pagos"][params[0]]["reembolso_en_curso"] = True
+        elif sql == norm(reembolsos.SQL_PAGO_SIN_REEMBOLSO):
+            t["pagos"][params[0]]["reembolso_en_curso"] = False
+        elif sql == norm(reembolsos.SQL_LISTA):
+            filas = sorted((r for r in t["reembolsos"].values() if r["estado"] in params[0]), key=lambda r: r["solicitado_en"])
+            for r in filas[params[2]:params[2] + params[1]]:
+                pa, pe = t["pagos"][r["pago_id"]], t["pedidos"][r["pedido_id"]]
+                self.filas.append({**{k: r[k] for k in ("id", "pedido_id", "pago_id", "motivo", "detalle", "estado", "causa", "solicitado_en")},
+                                   "metodo": pa["metodo"], "pago_estado": pa["estado"], "precio_centavos": pa["precio_centavos"],
+                                   "comision_centavos": pa["comision_centavos"], "total_centavos": pa["total_centavos"],
+                                   "pagado_en": pa["pagado_en"], "ya_transferido": pa["stripe_transfer_id"] is not None,
+                                   "publicacion": "Pulsera de chaquira", "compradora": "comprador", "vendedora": "vendedor"})
+        elif sql == norm(reembolsos.SQL_REEMBOLSO_A_RESOLVER):
+            r = t["reembolsos"].get(params[0])
+            if r:
+                pa, pe = t["pagos"][r["pago_id"]], t["pedidos"][r["pedido_id"]]
+                self.fila = {**{k: r[k] for k in ("id", "estado", "motivo", "causa", "solicitado_en", "monto_reembolso_centavos",
+                                                  "tarifa_descontada_centavos")},
+                             "pago_id": pa["id"], "pedido_id": pa["pedido_id"], "metodo": pa["metodo"], "pago_estado": pa["estado"],
+                             "precio_centavos": pa["precio_centavos"], "total_centavos": pa["total_centavos"],
+                             "pagado_en": pa["pagado_en"], "tarifa_pasarela_centavos": pa["tarifa_pasarela_centavos"],
+                             "stripe_payment_intent_id": pa["stripe_payment_intent_id"], "stripe_charge_id": pa["stripe_charge_id"],
+                             "stripe_transfer_id": pa["stripe_transfer_id"], "vendedora_id": pe["vendedora_id"],
+                             "compradora_id": pe["compradora_id"]}
+        elif sql == norm(reembolsos.SQL_APROBAR):
+            r = t["reembolsos"][params[4]]
+            if r["estado"] == "solicitado":
+                r.update(estado="aprobado", causa=params[0], monto_reembolso_centavos=params[1],
+                         tarifa_descontada_centavos=params[2], aprobado_en=params[3])
+        elif sql == norm(reembolsos.SQL_GUARDAR_TARIFA):
+            if t["pagos"][params[1]]["tarifa_pasarela_centavos"] is None:
+                t["pagos"][params[1]]["tarifa_pasarela_centavos"] = params[0]
+        elif sql == norm(reembolsos.SQL_RECHAZAR):
+            r = t["reembolsos"][params[2]]
+            if r["estado"] == "solicitado":
+                r.update(estado="rechazado", motivo_rechazo=params[0], resuelto_en=params[1])
+        elif sql == norm(reembolsos.SQL_PAGO_REEMBOLSADO):
+            pa = t["pagos"][params[2]]
+            if pa["estado"] in ("pagado", "liberado"):
+                pa.update(estado="reembolsado", reembolsado_en=params[0], stripe_refund_id=params[1], reembolso_en_curso=False)
+        elif sql == norm(reembolsos.SQL_PEDIDO_REEMBOLSADO):
+            if t["pedidos"][params[0]]["estado"] in ("entregado", "completado"):
+                t["pedidos"][params[0]]["estado"] = "reembolsado"
+        elif sql == norm(reembolsos.SQL_REEMBOLSO_LISTO):
+            r = t["reembolsos"][params[3]]
+            if r["estado"] == "aprobado":
+                r.update(estado="reembolsado", stripe_refund_id=params[0], descuento_centavos=params[1], resuelto_en=params[2])
+        elif sql == norm(reembolsos.SQL_NUEVO_DESCUENTO):
+            if not any(d["reembolso_id"] == params[1] for d in t["descuentos"].values()):
+                did = str(uuid.uuid4())
+                t["descuentos"][did] = {"id": did, "vendedora_id": params[0], "reembolso_id": params[1], "monto_centavos": params[2],
+                                        "saldo_centavos": params[3], "creado_en": params[4]}
         else:
             raise AssertionError(f"consulta no prevista: {sql}")
 
