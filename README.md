@@ -97,6 +97,7 @@ Algunas variantes útiles:
 | `test_idempotencia.py` | La misma clave no duplica; una clave distinta sí crea; la clave es por usuaria; si algo falla la clave no queda reservada. |
 | `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
+| `test_sesion_equipo.py`, `test_crear_integrante.py` | Inicio de sesión del equipo (14.1a): el token de 8 horas, correo inexistente igual a contraseña incorrecta, el bloqueo de 5 intentos y 15 minutos, el token y la llave en `/admin`, que el token del equipo y los de la app no se mezclan, que `/pagos/liberar` solo acepta la llave, y el script de integrantes. |
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
@@ -145,7 +146,7 @@ cada entorno**.
 |---|---|---|
 | `CLAVE_AES` | Llave que cifra los textos privados de bienestar y los puntos de entrega (AES-256). Debe ser de 32 bytes en base64. **Si la pierdes o la cambias, no se podrán leer los textos ya guardados.** | `python -c "import secrets,base64;print(base64.b64encode(secrets.token_bytes(32)).decode())"` |
 | `JWT_SECRET` | Llave con la que se firman los tokens de sesión. Si alguien la conoce, puede fabricar sesiones. | `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
-| `PIN_PEPPER` | Valor secreto extra que se mezcla con cada PIN antes de guardarlo. **Si la cambias, ninguna usuaria podrá iniciar sesión con su PIN.** | `python -c "import secrets;print(secrets.token_urlsafe(32))"` |
+| `PIN_PEPPER` | Valor secreto extra que se mezcla con cada PIN (y con cada contraseña del equipo) antes de guardarlo. **Si la cambias, ninguna usuaria podrá iniciar sesión con su PIN ni nadie del equipo con su contraseña.** | `python -c "import secrets;print(secrets.token_urlsafe(32))"` |
 
 ### Opcionales
 
@@ -162,7 +163,7 @@ cada entorno**.
 | `GEMINI_API_KEY` | vacío | Llave de Google AI Studio para el radar de talentos. Sin ella el radar usa un banco de preguntas de respaldo. |
 | `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
-| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para las rutas `/admin/...` y para `POST /pagos/liberar` (el pago a las vendedoras). Sin ella, o si es más corta, quedan apagadas (503). Va solo en Render, en los secretos de GitHub (para la tarea programada) y en el gestor de contraseñas. |
+| `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para `curl` y tareas programadas en las rutas `/admin/...` (el panel web usa mejor [el inicio de sesión del equipo](#inicio-de-sesión-del-equipo-issue-141a)) y para `POST /pagos/liberar` (el pago a las vendedoras, que solo acepta la llave). Sin ella, o si es más corta, la llave queda apagada (503) pero el token del panel sigue funcionando. Va solo en Render, en los secretos de GitHub (para la tarea programada) y en el gestor de contraseñas. |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
 | `PAGOS_MODO` | `prueba` | Modo de los pagos con Stripe. Por ahora solo existe `prueba`; con cualquier otro valor los pagos quedan apagados. |
 | `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
@@ -214,7 +215,7 @@ Stripe avisa por aquí cuando un pago se confirma, falla o vence; ese aviso es l
 
 ## Administración (solo el equipo)
 
-Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Todas exigen el encabezado `x-admin-key` con el valor de `ADMIN_API_KEY`: sin él responden 401 y, si la variable no está configurada, 503. Solo se puede revisar lo que está "en revisión" (si ya fue revisado, 409; si no existe, 404). Quien publicó recibe el resultado por correo (si lo tiene verificado) y lo ve en la app.
+Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Se entra de dos formas: con el **token de una integrante del equipo** (`Authorization: Bearer ...`, lo que usa el panel web; ver [Inicio de sesión del equipo](#inicio-de-sesión-del-equipo-issue-141a)) o con el encabezado `x-admin-key` y el valor de `ADMIN_API_KEY` (lo que usan `curl` y las tareas programadas). Sin ninguna de las dos responden 401 y, si se usa la llave y la variable no está configurada, 503. Solo se puede revisar lo que está "en revisión" (si ya fue revisado, 409; si no existe, 404). Quien publicó recibe el resultado por correo (si lo tiene verificado) y lo ve en la app.
 
 | Ruta | Qué hace |
 |---|---|
@@ -233,6 +234,62 @@ curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
      -d '{"motivo": "Las fotos no se ven bien"}' \
      https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
 ```
+
+#### Inicio de sesión del equipo (issue 14.1a)
+
+La llave `ADMIN_API_KEY` es una sola para todo el equipo y no se puede guardar en una página web (cualquiera que abra la página la podría leer). Por eso el panel de administración usa cuentas personales: cada integrante entra con su **correo y su contraseña** y recibe un token que caduca solo. No hay registro público; las cuentas las crea alguien del equipo con un script.
+
+**Variables.** No hay variables nuevas. Se reutilizan las que ya existen:
+
+| Variable | Qué hace aquí |
+|---|---|
+| `JWT_SECRET` | Firma el token del equipo (igual que el de las usuarias; el token del equipo lleva `modo: "equipo"` y ninguna ruta de la app lo acepta, ni las de `/admin` aceptan los tokens de la app). |
+| `PIN_PEPPER` | Se mezcla con cada contraseña antes de guardarla como hash bcrypt. **Si la cambias, ninguna contraseña del equipo servirá**: habría que volver a ponerlas con `--cambiar-contrasena`. |
+| `ADMIN_API_KEY` | Sigue sirviendo para `curl` y para `POST /pagos/liberar` (el pago a las vendedoras), que **solo** acepta la llave y no los tokens del panel. |
+
+Los demás valores van fijos en el código: el token dura **8 horas**, el bloqueo ocurre tras **5 intentos fallidos seguidos** y dura **15 minutos**, y la contraseña debe tener de **12 a 128 caracteres**.
+
+**Puesta en marcha (una vez).**
+
+1. Corre `sql/migraciones/026_equipo_del_panel.sql` en Neon (SQL Editor). Se puede repetir sin problema. Crea las tablas `equipo` y `equipo_intentos`. **Córrela antes de desplegar**.
+2. En tu computadora, con el `.env` que apunta a Neon y el entorno virtual activo, crea a cada integrante:
+
+   ```
+   python crear_integrante.py
+   ```
+
+   Pide el correo, el nombre (el que se verá en el panel) y la contraseña dos veces. La contraseña no se ve al escribirla y no se guarda en ningún archivo ni en el historial.
+
+Otras acciones del mismo script:
+
+| Comando | Qué hace |
+|---|---|
+| `python crear_integrante.py --cambiar-contrasena correo@ejemplo.com` | Pone otra contraseña, **cierra sus sesiones abiertas** y le quita el bloqueo si lo tenía. |
+| `python crear_integrante.py --desactivar correo@ejemplo.com` | Ya no puede entrar; su sesión abierta deja de servir **al instante** (no espera a que caduque el token). |
+| `python crear_integrante.py --activar correo@ejemplo.com` | Vuelve a dejarla entrar. |
+
+**La ruta.**
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /admin/sesion` | Cuerpo: `{"correo": "...", "contrasena": "..."}`. Responde `{"token", "tipo": "bearer", "expira_en": 28800, "nombre", "correo"}`. No pide llave ni token. |
+
+```bash
+curl -X POST https://crisalidabackend.onrender.com/admin/sesion \
+     -H "Content-Type: application/json" \
+     -d '{"correo": "majo@ejemplo.com", "contrasena": "..."}'
+# luego, con el token recibido:
+curl -H "Authorization: Bearer EL_TOKEN" https://crisalidabackend.onrender.com/admin/retos/pendientes
+```
+
+| Situación | Respuesta |
+|---|---|
+| Correo inexistente, contraseña incorrecta o persona desactivada | `401 Correo o contraseña incorrectos` (**la misma** en los tres casos, para no revelar qué correos son del equipo). |
+| 5.º intento fallido seguido de un correo | Ese correo queda bloqueado 15 minutos: todos sus intentos, **incluso con la contraseña correcta**, responden `429` con `Retry-After` (segundos que faltan). El bloqueo se cuenta por correo, exista o no. |
+| Inicio correcto, o un día sin intentos | La cuenta de fallos vuelve a cero. |
+| Token vencido, falso, de la app, o de alguien desactivado o que cambió su contraseña | `401` en las rutas `/admin`. |
+
+Nota: como el bloqueo es por correo, alguien que conozca el correo de una integrante podría bloquearla 15 minutos a propósito; a cambio, nadie puede adivinar su contraseña a fuerza de intentos.
 
 #### Cuentas de vendedoras (Stripe Connect)
 
@@ -468,6 +525,8 @@ El servidor guarda **solo el número** de versión; el **texto** del aviso vive 
 | `despues_del_commit.py` | Tareas (como mandar un correo) que un manejador del webhook anota y que salen hasta que su transacción se guardó. |
 | `entregas_retos.py` | La entrega del trabajo en un reto (13.11a): revisa el texto y el archivo, los guarda y deja verlos (y bajar el archivo) solo a las dos personas del reto. |
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
+| `sesion_equipo.py` | Inicio de sesión del equipo para el panel (14.1a): `POST /admin/sesion`, el bloqueo por intentos y la validación del token en `/admin`. |
+| `crear_integrante.py` | Script para crear integrantes del equipo, cambiarles la contraseña o desactivarlas (ver «Inicio de sesión del equipo»). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
