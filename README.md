@@ -99,6 +99,7 @@ Algunas variantes útiles:
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
 | `test_sesion_equipo.py`, `test_crear_integrante.py` | Inicio de sesión del equipo (14.1a): el token de 8 horas, correo inexistente igual a contraseña incorrecta, el bloqueo de 5 intentos y 15 minutos, el token y la llave en `/admin`, que el token del equipo y los de la app no se mezclan, que `/pagos/liberar` solo acepta la llave, y el script de integrantes. |
 | `test_cors.py` | CORS del panel (14.2a): cómo se lee `PANEL_ORIGENES` (diagonal final, rutas, `*`, `http://`), que el origen escrito reciba permiso y cualquier otro no, sin credenciales, solo `GET`/`POST`/`OPTIONS`, y que `main.py` lo active. |
+| `test_admin_resumen.py` | Panel (14.3a): `GET /admin/retos/{id}/imagen` (cualquier estado, sin foto, inexistente), el aviso de foto en los pendientes, `GET /admin/resumen` (los cuatro números y qué cuenta cada uno) y quién puede entrar (llave, token del equipo, no una usuaria). |
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
@@ -225,13 +226,30 @@ Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Se entr
 | `POST /admin/retos/{id}/aprobar` | El reto pasa a `abierto` y aparece en el tablero. |
 | `POST /admin/retos/{id}/rechazar` | El reto pasa a `rechazado`. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). |
 | `GET /admin/publicaciones/pendientes` | Productos y servicios en revisión: título, tipo, categoría, precio, fecha, seudónimo de la vendedora, descripción, zona pública y fotos. Nunca la dirección privada ni datos reales de la vendedora. Admite `limite` y `desde`. |
+| `GET /admin/retos/{id}/imagen` | La foto de referencia de **cualquier** reto, sin importar su estado (en revisión, abierto, rechazado...). Devuelve la imagen con su tipo (`image/png`, `image/jpeg`...), sin caché compartido. `404 No encontramos ese reto` si no existe y `404 Este reto no tiene foto` si no tiene. |
+| `GET /admin/resumen` | Cuántas cosas esperan en cada sección: `{"retos": n, "publicaciones": n, "reembolsos": n, "reportes": n}` (ver abajo). |
 | `POST /admin/publicaciones/{id}/aprobar` | La publicación pasa a `activo` y aparece en el marketplace. |
 | `POST /admin/publicaciones/{id}/rechazar` | La publicación pasa a `rechazado` y se guarda el motivo. Cuerpo: `{"motivo": "..."}` (de 5 a 300 caracteres). La vendedora lo ve en `GET /publicaciones/mias` (campo `motivo_rechazo`). Si la edita, vuelve a revisión. |
+
+**Fotos de los retos (14.3a).** `GET /admin/retos/pendientes` ahora trae en cada reto `imagen_ruta`: la ruta de administración de su foto (`/admin/retos/{id}/imagen`) o `null` si no tiene. Como la foto pide el token en un encabezado, el panel la descarga con `fetch` y la muestra desde un archivo temporal del navegador (no con un `<img src>` directo). Las fotos de **publicaciones** ya llegan en `imagenes` de `GET /admin/publicaciones/pendientes` y se sirven en `/imagenes/{id}`; **esa ruta no sirve las fotos de cuentas que pasaron a compradora** (su portafolio está oculto) y responde `404 Imagen no encontrada`: el panel debe explicar que la foto no está disponible por eso y no que se perdió.
+
+**Resumen (14.3a).** `GET /admin/resumen` solo trae números, sin ningún dato de las usuarias (ni seudónimos), y los cuatro salen de la misma consulta:
+
+| Campo | Qué cuenta |
+|---|---|
+| `retos` | Retos en revisión (nuevos o ocultos por reportes), los mismos de `GET /admin/retos/pendientes`. |
+| `publicaciones` | Publicaciones en revisión, las mismas de `GET /admin/publicaciones/pendientes`. |
+| `reembolsos` | Solicitudes abiertas: `solicitado` (esperan decisión) y `aprobado` (falta terminar con Stripe), las mismas de `GET /admin/reembolsos` sin parámetros. |
+| `reportes` | Reportes **sin atender**: los que siguen en estado `nuevo`. Los que alguien marque `en_revision`, `resuelto` o `descartado` dejan de contar. |
+
+Un reto reportado cuenta en `retos` (porque está en revisión) y su reporte cuenta en `reportes`: son dos pendientes distintos.
 
 Ejemplo:
 
 ```bash
 curl -H "x-admin-key: TU_LLAVE" https://crisalidabackend.onrender.com/admin/publicaciones/pendientes
+curl -H "x-admin-key: TU_LLAVE" https://crisalidabackend.onrender.com/admin/resumen
+curl -H "x-admin-key: TU_LLAVE" --output foto.png https://crisalidabackend.onrender.com/admin/retos/ID/imagen
 curl -X POST -H "x-admin-key: TU_LLAVE" -H "Content-Type: application/json" \
      -d '{"motivo": "Las fotos no se ven bien"}' \
      https://crisalidabackend.onrender.com/admin/publicaciones/ID/rechazar
@@ -548,6 +566,7 @@ El servidor guarda **solo el número** de versión; el **texto** del aviso vive 
 | `sesion_equipo.py` | Inicio de sesión del equipo para el panel (14.1a): `POST /admin/sesion`, el bloqueo por intentos y la validación del token en `/admin`. |
 | `crear_integrante.py` | Script para crear integrantes del equipo, cambiarles la contraseña o desactivarlas (ver «Inicio de sesión del equipo»). |
 | `cors.py` | Lee `PANEL_ORIGENES` y activa el permiso CORS para el panel de administración (14.2a). |
+| `resumen.py` | `GET /admin/resumen`: cuántos pendientes hay en cada sección del panel (14.3a). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
