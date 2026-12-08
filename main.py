@@ -16,6 +16,7 @@ from radar import (
     router as radar_router,
 )
 from admin import router as admin_router
+from cors import instalar_cors
 from sesion_equipo import router as sesion_equipo_router
 from bienestar import router as bienestar_router
 from cambio_rol import router as cambio_rol_router
@@ -51,6 +52,7 @@ from seguridad import (
 )
 
 app = FastAPI(title="API Crisálida", version="0.1.0")
+instalar_cors(app)   # deja al panel de administración (otra dirección) llamar al servidor: variable PANEL_ORIGENES (14.2a)
 app.include_router(radar_router)   # /radar/...
 app.include_router(progreso_router)        # /progreso/..., /perfil/avatar
 app.include_router(marketplace_router)     # /categorias, /marketplace
