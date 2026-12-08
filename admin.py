@@ -15,6 +15,9 @@ Qué se puede hacer
 - GET  /admin/retos/pendientes        retos en revisión (nuevos o ocultos por reportes), con sus reportes.
 - POST /admin/retos/{id}/aprobar      pasa a 'abierto' y aparece en el tablero.
 - POST /admin/retos/{id}/rechazar     pasa a 'rechazado' con un motivo (se le muestra a la publicadora).
+- GET  /admin/retos/{id}/imagen       la foto de referencia de CUALQUIER reto, en el estado que esté (14.3a). Como el
+                                      panel manda su token en un encabezado, la carga con fetch y la muestra como blob.
+  (El número de cosas pendientes en cada sección: GET /admin/resumen, en resumen.py.)
 
 Solo se puede revisar un reto que esté 'en_revision' (si no, 409). Los reportes del reto se marcan como
 descartados (si se aprobó) o resueltos (si se rechazó). La publicadora recibe el resultado por correo y lo ve en
@@ -33,7 +36,7 @@ import hmac
 import logging
 import os
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, field_validator
 
@@ -89,6 +92,7 @@ def pendientes(limite: int = Query(50, ge=1, le=200), desde: int = Query(0, ge=0
             cur.execute(
                 """SELECT r.id, r.titulo, r.descripcion, r.compensacion, r.fecha_limite, r.creado_en, r.revisado_en,
                           c.nombre AS categoria, u.seudonimo AS publicado_por,
+                          EXISTS (SELECT 1 FROM reto_imagenes ri WHERE ri.reto_id = r.id) AS tiene_imagen,
                           count(x.id) AS reportes,
                           COALESCE(array_agg(DISTINCT x.motivo) FILTER (WHERE x.id IS NOT NULL), '{}') AS motivos
                      FROM retos r
@@ -107,8 +111,30 @@ def pendientes(limite: int = Query(50, ge=1, le=200), desde: int = Query(0, ge=0
         d["id"] = str(d["id"])
         d["compensacion"] = float(d["compensacion"])
         d["por_reportes"] = d["reportes"] > 0   # True = llegó aquí (o se mantiene) por reportes
+        # La foto se pide con GET /admin/retos/{id}/imagen (con token); None = este reto no tiene foto.
+        d["imagen_ruta"] = f"/admin/retos/{d['id']}/imagen" if d.pop("tiene_imagen", False) else None
         retos.append(d)
     return {"retos": retos}
+
+
+@router.get("/retos/{reto_id}/imagen", dependencies=[Depends(equipo)])
+def imagen_del_reto(reto_id: str):
+    """La foto de referencia de un reto, sin importar su estado (en revisión, abierto, rechazado...). Solo el equipo.
+    404 si el reto no existe o si no tiene foto (los mensajes son distintos para que el panel lo explique)."""
+    with obtener_conexion() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT r.id, i.mime, i.datos
+                     FROM retos r LEFT JOIN reto_imagenes i ON i.reto_id = r.id
+                    WHERE r.id::text = %s""", (reto_id,))
+            fila = cur.fetchone()
+    if fila is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No encontramos ese reto")
+    if fila["datos"] is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Este reto no tiene foto")
+    return Response(content=bytes(fila["datos"]), media_type=fila["mime"],
+                    # private: solo el navegador de quien la pidió la guarda (nunca un caché compartido)
+                    headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
 
 
 def _revisar(reto_id: str, aprobar: bool, motivo: str | None, segundo_plano: BackgroundTasks) -> dict:
