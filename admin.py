@@ -1,11 +1,15 @@
 """Moderación de retos (issue 7.2) y de publicaciones (issue 12.12). Rutas protegidas para el equipo; después las usará la web de administración.
 
-Protección
-- Todas piden el encabezado  X-Admin-Key  con la llave de la variable de entorno ADMIN_API_KEY (mínimo 32
-  caracteres; se compara en tiempo constante). Si la variable no existe o es corta, estas rutas quedan
-  APAGADAS (503): así nunca quedan abiertas por olvido. Las usuarias de la app no tienen forma de usarlas.
-- La llave es del equipo: no va en la app ni en el repositorio, solo en Render y en el gestor de contraseñas.
-  Para cambiarla basta con cambiar la variable.
+Protección (dos formas de entrar; las usuarias de la app no tienen ninguna)
+- El panel web usa el token del equipo:  Authorization: Bearer <token>  que entrega POST /admin/sesion con el correo y la
+  contraseña de cada integrante (issue 14.1a, ver sesion_equipo.py). Dura 8 horas y deja de servir si la persona se
+  desactiva o cambia su contraseña.
+- Los programas (curl, tareas programadas) usan el encabezado  X-Admin-Key  con la llave de la variable ADMIN_API_KEY
+  (mínimo 32 caracteres; se compara en tiempo constante). Si la variable no existe o es corta, esa forma de entrar
+  queda APAGADA (503): así nunca queda abierta por olvido. La llave es del equipo: no va en la app, en el panel ni en
+  el repositorio, solo en Render, en los secretos de GitHub y en el gestor de contraseñas.
+- Si llega un Bearer se revisa SOLO el token (un token inválido es 401 aunque venga también la llave).
+- POST /pagos/liberar (el pago a las vendedoras) sigue aceptando únicamente la llave: usa `llave_del_equipo`.
 
 Qué se puede hacer
 - GET  /admin/retos/pendientes        retos en revisión (nuevos o ocultos por reportes), con sus reportes.
@@ -30,10 +34,13 @@ import logging
 import os
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, status
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, field_validator
 
 from avisos import avisar_publicadora
 from db import obtener_conexion
+from dependencias import esquema_bearer
+from sesion_equipo import persona_del_equipo
 
 log = logging.getLogger("crisalida.admin")
 router = APIRouter(prefix="/admin", tags=["Administración (equipo)"])
@@ -41,14 +48,25 @@ router = APIRouter(prefix="/admin", tags=["Administración (equipo)"])
 LARGO_MIN_LLAVE = 32
 
 
-def equipo(x_admin_key: str | None = Header(default=None)) -> None:
-    """Deja pasar solo con la llave del equipo."""
+def llave_del_equipo(x_admin_key: str | None = Header(default=None)) -> None:
+    """Deja pasar solo con la llave del equipo (X-Admin-Key). La usa también POST /pagos/liberar."""
     llave = os.getenv("ADMIN_API_KEY", "")
     if len(llave) < LARGO_MIN_LLAVE:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "La administración no está habilitada")
     if not x_admin_key or not hmac.compare_digest(x_admin_key.encode(), llave.encode()):
         log.warning("Intento de acceso a administración con llave incorrecta")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "No autorizado")
+
+
+def equipo(
+    x_admin_key: str | None = Header(default=None),
+    cred: HTTPAuthorizationCredentials | None = Depends(esquema_bearer),
+) -> None:
+    """Deja pasar con el token de una integrante del equipo (Authorization: Bearer) o con la llave X-Admin-Key."""
+    if cred is not None:
+        persona_del_equipo(cred)
+        return
+    llave_del_equipo(x_admin_key)
 
 
 class RechazoIn(BaseModel):
