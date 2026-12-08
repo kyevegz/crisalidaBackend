@@ -103,6 +103,8 @@ Algunas variantes útiles:
 | `test_liberacion.py` | El pago a la vendedora (13.9) con fechas simuladas: antes y después del plazo, reembolso en curso, vendedora sin verificar, nueva y con historial, que no se pague dos veces y la ruta protegida. |
 | `test_reembolsos.py` | Reembolsos (13.10a): la solicitud (plazos, OXXO, repetida), la aprobación de cada caso (arrepentimiento, falla de la vendedora, dinero ya transferido, sin saldo), reintentos y la ruta protegida del equipo. |
 | `test_retos_pagados.py` | Retos con recompensa (13.13a): cobro al validar con la comisión a cargo de quien publicó, validación al confirmarse el pago, pago fallido, rechazo, OXXO, reintentos, avisos después del commit, pago a quien hizo el reto y reembolso. |
+| `test_flujo_completo.py` | **El recorrido completo (13.14a):** compra, aviso de pago, retención, transferencia a la vendedora y reembolso (arrepentimiento y falla de la vendedora), con tarjeta, OXXO y transferencia, todo en una sola base falsa y un solo Stripe falso, y una guardia que hace fallar cualquier intento de llamar al Stripe real. |
+| `test_cierre_pagos.py` | Que no haya claves de Stripe ni campos de datos de tarjeta en el código, que la versión del aviso sea la misma en `main.py`, `env.example` y el README, y que el README documente cada variable y cada evento del webhook. |
 | `test_entregas.py` | La entrega del trabajo en retos (13.11a): con texto, con archivo, sin nada, tipos y tamaño, una persona ajena, el reenvío tras un rechazo y la descarga sin caché. Usa la base falsa. |
 | `test_pagos.py` | Validación de las claves de Stripe (solo de prueba), el 503 cuando faltan y que las claves no salen en logs ni respuestas. Usa un Stripe falso. |
 | `test_compras.py` | Compra con tarjeta, OXXO y transferencia: pago exitoso, tarjeta rechazada, pedido pendiente / pagado / vencido, OXXO fuera de rango, nombre y correo que no se guardan, reintento con la misma clave, compra propia, pago abandonado y webhook (monto distinto, avisos repetidos o tardíos). Usa un Stripe y una base falsos. |
@@ -152,7 +154,7 @@ cada entorno**.
 | `JWT_HORAS` | `24` | Cuántas horas dura una sesión antes de pedir el PIN de nuevo. |
 | `REGISTRO_MINUTOS` | `120` | Cuántos minutos tiene una usuaria para terminar su registro una vez iniciado. |
 | `REPOSO_DIAS` | `7` | Días sin usar la app para que Lilu pase a `reposo` (el campo reposo de `GET /progreso/yo`).
-| `AVISO_VERSION` | `2` | Versión vigente del aviso de privacidad y términos. Al cambiarla, a todas las usuarias se les pide aceptar de nuevo en su siguiente login. |
+| `AVISO_VERSION` | `3` | Versión vigente del aviso de privacidad y términos. Al cambiarla, a todas las usuarias se les pide aceptar de nuevo en su siguiente login. **Debe ser igual a `VERSION_AVISO` de la app** (ver [Cierre de pagos](#cierre-de-pagos-issue-1314a)). Si en Render ya existe esta variable, ese valor manda sobre el del código. |
 | `BREVO_API_KEY` | vacío | Llave de la API de Brevo para enviar correos. Sin ella no se envía ningún correo (la app sigue funcionando). |
 | `CORREO_REMITENTE` | vacío | Correo desde el que se envía, verificado en Brevo. Sin él no se envían correos. |
 | `CORREO_NOMBRE_REMITENTE` | `Crisálida` | Nombre que ven las usuarias como remitente. |
@@ -205,9 +207,9 @@ Stripe avisa por aquí cuando un pago se confirma, falla o vence; ese aviso es l
 
 - Cada evento trae un id único; se guarda en la tabla `eventos_stripe` (migración `021`) para no procesar el mismo aviso dos veces. **No se guarda el contenido** del evento, solo su id, su tipo y cuándo llegó.
 - Los eventos de modo real se ignoran mientras los pagos estén en modo de prueba.
-- Cada tipo de evento (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `payment_intent.requires_action`, `charge.refunded`, `charge.dispute.created` y `account.updated`) se conecta a su manejador en el diccionario `MANEJADORES` de `webhook_stripe.py`. Ya funcionan `account.updated` (13.5a) y los tres `payment_intent.succeeded`, `.payment_failed` y `.canceled` (13.7a); los demás solo dejan constancia en el log hasta que su issue los conecte.
+- Cada tipo de evento (`payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled`, `payment_intent.requires_action`, `charge.refunded`, `charge.dispute.created` y `account.updated`) se conecta a su manejador en el diccionario `MANEJADORES` de `webhook_stripe.py`. Funcionan `account.updated` (13.5a) y los tres `payment_intent.succeeded`, `.payment_failed` y `.canceled` (13.7a, y desde 13.13a también confirman o fallan el cobro de un reto); `payment_intent.requires_action`, `charge.refunded` y `charge.dispute.created` solo dejan constancia en el log (los reembolsos los hace el servidor al aprobarlos, no el aviso).
 - **Para probarlo en tu computadora:** instala la [CLI de Stripe](https://docs.stripe.com/stripe-cli), inicia sesión con `stripe login` y corre `stripe listen --forward-to localhost:8000/pagos/webhook`. Imprime un secreto `whsec_...`: ponlo en tu `.env` como `STRIPE_WEBHOOK_SECRET`. Con `stripe trigger payment_intent.succeeded` mandas un aviso de prueba.
-- **En Render:** en el panel de Stripe (modo de prueba) → *Developers → Webhooks* se agrega un endpoint con `https://<tu-servicio>.onrender.com/pagos/webhook` y los siete eventos de arriba (incluido `payment_intent.canceled`); su *Signing secret* va en Render como `STRIPE_WEBHOOK_SECRET`.
+- **En Render:** en el panel de Stripe (modo de prueba) → *Developers → Webhooks* se agrega un endpoint con `https://<tu-servicio>.onrender.com/pagos/webhook` y los siete eventos de arriba (incluido `payment_intent.canceled`) y, para las vendedoras, el mismo endpoint también escuchando *eventos de cuentas conectadas*; su *Signing secret* va en Render como `STRIPE_WEBHOOK_SECRET`.
 - Si una clave secreta se pegó en un chat, un correo o un commit, hay que cambiarla en Stripe (*Roll key*) y actualizarla en Render.
 
 ## Administración (solo el equipo)
@@ -368,6 +370,77 @@ Un reto con recompensa se cobra **cuando quien lo publicó valida la entrega**, 
 - **Pendiente a propósito:** si un pago llega cuando la entrega ya no estaba `entregado` (no debería pasar), se deja constancia en el log y el dinero queda cobrado para resolverse a mano o con un reembolso. Las flores de un reto reembolsado no se revocan.
 - **Configuración (una vez):** correr `sql/migraciones/025_entregas_de_retos.sql` en Neon. No hay variables nuevas.
 - **Para probarlo:** con una vendedora que haya aceptado un reto, `POST .../entregar` con `{"texto": "listo"}` (o con un archivo en base64: `base64 -w0 tickets.xlsx`); luego `GET .../entrega` con la sesión de quien publicó el reto, y rechaza o valida desde la app o con `/validar` y `/rechazar`.
+
+## Cierre de pagos (issue 13.14a)
+
+Esta sección junta lo que hace falta para **probar todo el flujo de dinero**, saber **qué se comparte con Stripe** y confirmar que **no se guardan datos de tarjeta ni claves**. Todo es en modo de prueba.
+
+### Cómo probar el recorrido completo en modo de prueba
+
+Antes: el `.env` (o Render) con `PAGOS_MODO=prueba`, las tres claves de Stripe de prueba, `PAGOS_URL_BASE` y `ADMIN_API_KEY`; y el webhook funcionando (en tu computadora con `stripe listen --forward-to localhost:8000/pagos/webhook`; en Render con el endpoint registrado en Stripe). Si el webhook no llega, ningún pago se confirma: revisa en Stripe, *Developers → Webhooks*, que los avisos respondan `200`.
+
+| Qué quieres probar | Cómo |
+|---|---|
+| Tarjeta que paga | Número `4242 4242 4242 4242`, cualquier fecha futura y cualquier CVC. |
+| Tarjeta rechazada | `4000 0000 0000 0002`. |
+| Tarjeta con 3D Secure | `4000 0025 0000 3155`. |
+| OXXO que se paga | En el nombre y correo de la ficha, un correo cualquiera (por ejemplo `ana@ejemplo.com`): Stripe simula que se pagó a los pocos minutos. |
+| OXXO que vence | Un correo con la forma `loquesea_fill_never@ejemplo.com`: la ficha se queda sin pagar. (Es el truco del ejemplo oficial de OXXO de Stripe; si Stripe lo cambia, revisa su documentación de OXXO.) |
+| Transferencia (SPEI) | Después de generar la ficha, simula que llegó el dinero con el ayudante de pruebas de Stripe: `curl https://api.stripe.com/v1/test_helpers/customers/<cus_...>/fund_cash_balance -u sk_test_...: -d amount=27000 -d currency=mxn -d reference=<la referencia de la ficha>`. El `cus_...` se ve en el pago, en el panel de Stripe. No la probé con México: si Stripe la rechaza para SPEI, la transferencia se puede probar solo hasta la ficha. |
+| Retención y transferencia a la vendedora | La vendedora necesita su cuenta verificada (con datos de prueba de Stripe). Una vendedora nueva espera 2 días: para no esperar, adelanta el plazo con `UPDATE pagos SET retenido_hasta = now() - interval '1 minute' WHERE id = '<pago_id>' AND estado = 'pagado';` y corre `POST /pagos/liberar` (ver «Pago a la vendedora»). Debe responder `"liberados": 1`. |
+| Reembolso | Desde la app (*Mis compras → Pedir reembolso*) y se aprueba con `POST /admin/reembolsos/{id}/aprobar` y `{"causa": "arrepentimiento" \| "falla_vendedora"}` (ver «Reembolsos»). |
+| Retos con recompensa | La que publica toca «Aceptar y pagar» en la entrega (ver «Retos con recompensa»). |
+
+Para comprobar cada paso en la base (con el id del pedido):
+
+```sql
+SELECT pe.estado AS pedido, pa.estado AS pago, pa.metodo, pa.total_centavos, pa.retenido_hasta, pa.stripe_transfer_id, pa.stripe_refund_id
+FROM pedidos pe JOIN pagos pa ON pa.pedido_id = pe.id WHERE pe.id = '<pedido_id>';
+```
+
+Lo normal es `pendiente / pendiente` al crear la compra, `entregado / pagado` cuando Stripe confirma, `completado / liberado` cuando se transfiere a la vendedora y `reembolsado / reembolsado` si se devuelve.
+
+### Pruebas automáticas del recorrido
+
+`tests/test_flujo_completo.py` recorre el mismo camino sin Stripe real ni base real (reloj simulado): compra → aviso de pago → retención de 2 días → transferencia del **precio** (sin la comisión) → que repetir la tarea no pague dos veces; el reembolso por arrepentimiento (se devuelve el precio y Crisálida conserva la comisión); la falla de la vendedora después de transferir (se devuelve todo, se revierte la transferencia y se descuenta la tarifa de la pasarela); OXXO sin reembolso y que nombre y correo no se guarden; y transferencia bancaria. Una guardia (`sin_stripe_real`) falla la prueba si algo intenta crear el cliente verdadero de Stripe.
+
+**Límite:** las consultas SQL y los triggers solo los comprueba una base real (se probaron contra PostgreSQL al escribir cada issue; ver `sql/README.md`). Las pruebas automáticas usan una base falsa que imita esas consultas.
+
+### Qué se comparte con Stripe
+
+Stripe es quien procesa los pagos. Esto es lo que le llega y lo que guarda Crisálida:
+
+| Persona | Qué datos van a Stripe | Para qué |
+|---|---|---|
+| Compradora que paga con **tarjeta o Google Pay** | El monto, la moneda y los ids internos del pedido y del pago (no su nombre ni su seudónimo). **Los datos de la tarjeta los escribe en la hoja de pago de Stripe: nunca pasan por Crisálida.** | Cobrar. |
+| Compradora que paga en **OXXO** | El nombre y el correo que escribe para la ficha, además de lo anterior. Viajan por el servidor a Stripe y **Crisálida no los guarda**. | Que Stripe emita la ficha. |
+| Compradora que paga por **transferencia** | Solo los ids internos del pedido y del pago (se crea un «cliente» de Stripe sin nombre ni correo). | Dar la CLABE y la referencia. |
+| Vendedora que quiere **cobrar** | Su correo (el que ya verificó en Crisálida), el país (México) y su id interno como referencia. Lo demás (nombre, domicilio, identificación, datos bancarios) **se lo pide Stripe directamente a ella y lo guarda Stripe**. | Verificar su identidad y pagarle. |
+
+**Lo que sí guarda Crisálida:** los ids que Stripe le da (del cobro, del cargo, de la cuenta, de la transferencia y del reembolso), los montos, los estados y las fechas. **Lo que no guarda:** datos de tarjeta, el `client_secret` del cobro, la ficha de OXXO o de transferencia (se piden a Stripe cuando hacen falta), ni el nombre y el correo de OXXO. El seudónimo no se manda a Stripe.
+
+Stripe trata esos datos con su propio aviso de privacidad ([stripe.com/privacy](https://stripe.com/privacy)).
+
+**Texto propuesto para el Aviso de privacidad** (se pega en la app en el issue 13.14b, junto con el cambio de versión; en el apartado «Con quién los compartimos»):
+
+> Pagos. Si compras o cobras dentro de Crisálida, los pagos los procesa Stripe, una empresa de pagos. Si pagas con tarjeta, los datos de tu tarjeta los captura Stripe y Crisálida nunca los ve ni los guarda. Si pagas en OXXO, Stripe recibe el nombre y el correo que escribes para generar tu ficha; Crisálida no los guarda. Si quieres cobrar tus ventas, Stripe te pide verificar tu identidad (por ejemplo, tu nombre, domicilio, identificación y datos bancarios) y los guarda él, no Crisálida; a Stripe le compartimos también tu correo y tu país. Crisálida guarda solo los números de referencia de tus pagos, los montos, las fechas y su estado. Stripe usa estos datos según su propio aviso de privacidad (stripe.com/privacy).
+
+Y en los **Términos de uso**, el apartado «Compras y pagos» (hoy dice que el proceso de compra «todavía no está activo») debe actualizarse a lo que ya hace la app: el pago pasa por Stripe, la comisión de Crisálida es del 8 % y la paga la compradora, el dinero queda en custodia y se libera a la vendedora (las nuevas esperan 2 días), el reembolso por arrepentimiento vale hasta 2 días y por falta de entrega hasta 7 y lo aprueba una administradora, y los pagos en OXXO no se reembolsan.
+
+### Sin datos de tarjeta ni claves en el código
+
+- Las claves de Stripe solo se leen de variables de entorno (`pagos.py`); `env.example` las trae vacías y `.env` está en `.gitignore`.
+- `tests/test_cierre_pagos.py` revisa en cada corrida que ningún archivo del proyecto traiga una clave de Stripe (`sk_`, `pk_`, `rk_`, `whsec_`, `acct_`), que ninguna tabla ni módulo tenga campos de datos de tarjeta, y que el `client_secret` no se escriba en la base.
+- Al hacer este cambio también se buscó en **todo el historial de git** (115 commits) y no apareció ninguna clave. Para repetirlo: `git log --all -p -G"(sk|rk)_(test|live)_[A-Za-z0-9]{20,}|whsec_[A-Za-z0-9]{20,}"`. Si alguna vez aparece una, hay que cambiarla en Stripe (*Roll key*), porque quitarla del código no la borra del historial.
+
+### Cambiar la versión del aviso: `AVISO_VERSION` (servidor) y `VERSION_AVISO` (app)
+
+El servidor guarda **solo el número** de versión; el **texto** del aviso vive en la app (`AvisoLegal.kt`). Los dos números deben ser iguales: la app manda el suyo al registrarse y al aceptar el aviso, y el servidor rechaza uno distinto («El aviso de privacidad cambió. Actualiza la app»).
+
+- Este issue sube `AVISO_VERSION` de `2` a `3` (en `main.py`, `env.example` y esta tabla). El issue 13.14b sube `VERSION_AVISO` a `"3"` y agrega el texto de Stripe.
+- **Orden para publicar:** primero la app 13.14b lista, y el servidor y la app salen juntos. Si el servidor sube antes, quienes tengan la app vieja no podrán crear cuenta ni aceptar el aviso hasta actualizarla.
+- **Revisa Render:** si el servicio tiene una variable `AVISO_VERSION` guardada con `2`, ese valor manda sobre el del código. Cámbiala a `3` allá también.
+- Al subir la versión, a todas las usuarias se les pide aceptar el aviso en su siguiente inicio de sesión.
 
 ## Estructura del proyecto
 

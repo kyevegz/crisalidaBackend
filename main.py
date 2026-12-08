@@ -78,8 +78,10 @@ if MODO_DEMO:                              # atajos para la presentación (apaga
 
 SEUDONIMO_RE = re.compile(r"^\w{3,30}$")   # letras, números y guion bajo
 # Versión vigente del aviso de privacidad y términos. Al cambiarla (variable AVISO_VERSION), a todas
-# las usuarias se les pide aceptar de nuevo en su siguiente login.
-AVISO_VERSION = os.getenv("AVISO_VERSION", "2")
+# las usuarias se les pide aceptar de nuevo en su siguiente login. Debe ser IGUAL a VERSION_AVISO de la app
+# (Apicrisalida.kt): si no, la app manda una versión distinta y el servidor la rechaza.
+# 3 (issue 13.14): el aviso ya menciona a Stripe como procesador de pagos y los datos que se le comparten.
+AVISO_VERSION = os.getenv("AVISO_VERSION", "3")
 MENSAJE_CREDENCIALES = "Seudónimo o PIN incorrectos"
 
 
