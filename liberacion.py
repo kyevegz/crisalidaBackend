@@ -37,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
 
-from admin import equipo
+from admin import llave_del_equipo
 from avisos import avisar_publicadora
 from calculo_pagos import MONEDA
 from cuentas_stripe import _como_dict, cuenta_verificada
@@ -231,7 +231,7 @@ def liberar_pagos(stripe, ahora: datetime | None = None, limite: int = LIMITE_PO
     return cuentas
 
 
-@router.post("/pagos/liberar", dependencies=[Depends(equipo)])
+@router.post("/pagos/liberar", dependencies=[Depends(llave_del_equipo)])
 def liberar(_configuracion: ConfiguracionPagos = Depends(configuracion_o_503)):
     """Hace una corrida de pagos a vendedoras. Solo el equipo (encabezado X-Admin-Key); lo llama el reloj externo."""
     resultado = liberar_pagos(cliente_stripe())

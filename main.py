@@ -16,6 +16,7 @@ from radar import (
     router as radar_router,
 )
 from admin import router as admin_router
+from sesion_equipo import router as sesion_equipo_router
 from bienestar import router as bienestar_router
 from cambio_rol import router as cambio_rol_router
 from cuenta import router as cuenta_router
@@ -64,7 +65,8 @@ app.include_router(recuperacion_router)    # /auth/recuperar/...
 app.include_router(reportes_router)        # /reportes, /bloqueos
 app.include_router(cuenta_router)          # /cuenta/estado, /cuenta/suspender, /cuenta/reactivar
 app.include_router(cambio_rol_router)      # /cuenta/rol
-app.include_router(admin_router)           # /admin/retos/... (solo el equipo, con X-Admin-Key)
+app.include_router(sesion_equipo_router)   # POST /admin/sesion (el equipo inicia sesión con correo y contraseña)
+app.include_router(admin_router)           # /admin/retos/... (solo el equipo: token de /admin/sesion o X-Admin-Key)
 app.include_router(pagos.router)           # /pagos/config (Stripe, solo modo de prueba)
 app.include_router(webhook_stripe.router)  # POST /pagos/webhook (avisos de Stripe, con firma)
 app.include_router(compras.router)         # POST /pagos/compras (compra con tarjeta)

@@ -164,3 +164,54 @@ def crear_token_registro(seudonimo: str) -> str:
         "exp": ahora + timedelta(minutes=REGISTRO_MINUTOS),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+# ---------------------------------------------------------------- EQUIPO (panel de administración, issue 14.1a)
+# Las personas del equipo entran al panel con correo y contraseña (no con PIN). Su token lleva modo "equipo": ninguna
+# ruta de la app lo acepta (todas piden "normal", "camuflaje" o "registro") y las rutas /admin no aceptan los de la app.
+
+HORAS_SESION_EQUIPO = 8
+LARGO_MIN_CONTRASENA_EQUIPO = 12
+LARGO_MAX_CONTRASENA_EQUIPO = 128
+
+
+def validar_contrasena_equipo(contrasena: str) -> str:
+    if not LARGO_MIN_CONTRASENA_EQUIPO <= len(contrasena) <= LARGO_MAX_CONTRASENA_EQUIPO:
+        raise ValueError(
+            f"La contraseña debe tener entre {LARGO_MIN_CONTRASENA_EQUIPO} y {LARGO_MAX_CONTRASENA_EQUIPO} caracteres"
+        )
+    return contrasena
+
+
+def _preparar_contrasena_equipo(contrasena: str) -> bytes:
+    # bcrypt solo lee los primeros 72 bytes: se reduce a 44 con HMAC (con el pepper, como el PIN) para que cuente toda
+    # la contraseña. El prefijo evita que el hash de una contraseña coincida con el de un PIN.
+    digest = hmac.new(PIN_PEPPER, b"equipo:" + contrasena.encode(), hashlib.sha256).digest()
+    return base64.b64encode(digest)
+
+
+def hashear_contrasena_equipo(contrasena: str) -> str:
+    return bcrypt.hashpw(_preparar_contrasena_equipo(contrasena), bcrypt.gensalt(rounds=12)).decode()
+
+
+def verificar_contrasena_equipo(contrasena: str, hash_guardado: str) -> bool:
+    try:
+        return bcrypt.checkpw(_preparar_contrasena_equipo(contrasena), hash_guardado.encode())
+    except ValueError:
+        return False
+
+
+# Se verifica cuando el correo no existe, para que la respuesta tarde lo mismo y no revele qué correos son del equipo.
+HASH_FALSO_EQUIPO = hashear_contrasena_equipo("relleno-que-no-es-de-nadie")
+
+
+def crear_token_equipo(equipo_id: str, version_sesion: int = 0) -> str:
+    ahora = datetime.now(timezone.utc)
+    payload = {
+        "sub": equipo_id,
+        "modo": "equipo",
+        "sv": version_sesion,   # sube al cambiar la contraseña: las sesiones anteriores dejan de valer
+        "iat": ahora,
+        "exp": ahora + timedelta(hours=HORAS_SESION_EQUIPO),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
