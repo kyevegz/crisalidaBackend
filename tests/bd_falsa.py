@@ -26,6 +26,8 @@ class BDFalsa:
             "retos": [],            # filas insertadas en `retos`
             "aceptaciones": {},     # id -> {"id", "estado", "usuaria_id", "titulo", "duena", "motivo_rechazo"}
             "flores": {},           # id de aceptación -> flores dadas (las da un trigger real al validar)
+            "equipo": {},           # id -> {"id", "correo", "nombre", "contrasena_hash", "activo", "version_sesion", "ultimo_acceso"}
+            "equipo_intentos": {},  # correo -> {"intentos", "bloqueado_hasta", "actualizado_en"}
         }
         self.usuarias = {}          # id -> {"seudonimo", "correo_verificado", "estado"}
         self.sesiones = {}          # id -> {"version_sesion", "rol"} (lo que lee la dependencia de sesión)
@@ -49,6 +51,13 @@ class BDFalsa:
         """Una entrega que `duena` (quien publicó el reto) puede validar o rechazar."""
         self.datos["aceptaciones"][aid] = {"id": aid, "estado": estado, "usuaria_id": usuaria_id,
                                            "titulo": titulo, "duena": duena, "motivo_rechazo": None}
+
+    def agregar_equipo(self, correo, contrasena_hash, nombre="Majo", activo=True, version_sesion=0):
+        """Una integrante del equipo (la tabla `equipo` de la migración 026). Devuelve su id."""
+        eid = f"eq-{len(self.datos['equipo']) + 1}"
+        self.datos["equipo"][eid] = {"id": eid, "correo": correo, "nombre": nombre, "contrasena_hash": contrasena_hash,
+                                     "activo": activo, "version_sesion": version_sesion, "ultimo_acceso": None}
+        return eid
 
     def responder(self, fragmento: str, filas):
         """Siempre que una consulta contenga `fragmento`, responde estas filas (lista de diccionarios)."""
@@ -205,6 +214,58 @@ class Cursor:
             return []
         if sql.startswith("SELECT COALESCE(sum(flores)"):
             return [{"n": t["flores"].get(p[0], 0)}]
+
+        # --- sesion_equipo.py y crear_integrante.py (migración 026)
+        if sql.startswith("DELETE FROM equipo_intentos WHERE actualizado_en <"):
+            for correo in [c for c, f in t["equipo_intentos"].items() if f["actualizado_en"] < p[0]]:
+                del t["equipo_intentos"][correo]
+            return []
+        if sql.startswith("DELETE FROM equipo_intentos WHERE correo"):
+            t["equipo_intentos"].pop(p[0], None)
+            return []
+        if sql.startswith("SELECT bloqueado_hasta FROM equipo_intentos"):
+            fila = t["equipo_intentos"].get(p[0])
+            return [{"bloqueado_hasta": fila["bloqueado_hasta"]}] if fila else []
+        if sql.startswith("INSERT INTO equipo_intentos"):      # el INSERT ... ON CONFLICT de los fallos
+            correo, ahora, maximo, hasta = p["correo"], p["ahora"], p["maximo"], p["hasta"]
+            fila = t["equipo_intentos"].get(correo)
+            if fila is None:
+                t["equipo_intentos"][correo] = {"intentos": 1, "bloqueado_hasta": None, "actualizado_en": ahora}
+            else:
+                llega = fila["intentos"] + 1 >= maximo
+                fila["intentos"] = 0 if llega else fila["intentos"] + 1
+                fila["bloqueado_hasta"] = hasta if llega else fila["bloqueado_hasta"]
+                fila["actualizado_en"] = ahora
+            return []
+        if sql.startswith("SELECT id, nombre, correo, contrasena_hash, activo, version_sesion FROM equipo"):
+            return [dict(f) for f in t["equipo"].values() if f["correo"] == p[0]]
+        if sql.startswith("SELECT id, correo, nombre, activo, version_sesion FROM equipo WHERE id"):
+            return [dict(t["equipo"][p[0]])] if p[0] in t["equipo"] else []
+        if sql.startswith("UPDATE equipo SET ultimo_acceso"):
+            t["equipo"][p[1]]["ultimo_acceso"] = p[0]
+            return []
+        if sql.startswith("INSERT INTO equipo "):
+            correo, nombre, hash_ = p
+            if any(f["correo"] == correo for f in t["equipo"].values()):
+                return []                                   # ON CONFLICT DO NOTHING
+            eid = f"eq-{len(t['equipo']) + 1}"
+            t["equipo"][eid] = {"id": eid, "correo": correo, "nombre": nombre, "contrasena_hash": hash_,
+                                "activo": True, "version_sesion": 0, "ultimo_acceso": None}
+            return [{"id": eid}]
+        if sql.startswith("UPDATE equipo SET contrasena_hash"):
+            hash_, correo = p
+            for f in t["equipo"].values():
+                if f["correo"] == correo:
+                    f["contrasena_hash"], f["version_sesion"] = hash_, f["version_sesion"] + 1
+                    return [{"id": f["id"]}]
+            return []
+        if sql.startswith("UPDATE equipo SET activo"):
+            activo, correo = p
+            for f in t["equipo"].values():
+                if f["correo"] == correo:
+                    f["activo"] = activo
+                    return [{"id": f["id"]}]
+            return []
 
         if sql.startswith(("UPDATE ", "DELETE ")):
             return []                                       # escrituras que la prueba solo quiere ver en `consultas`
