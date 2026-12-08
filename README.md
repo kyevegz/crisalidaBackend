@@ -98,6 +98,7 @@ Algunas variantes útiles:
 | `test_retos_publicados.py` | Validaciones de `RetoIn`, límites y filtros de `POST /retos`, «mis retos» y validar o rechazar entregas. |
 | `test_admin_publicaciones.py`, `test_admin_retos.py` | Rutas de `/admin`: con y sin `x-admin-key`, aprobar y rechazar. |
 | `test_sesion_equipo.py`, `test_crear_integrante.py` | Inicio de sesión del equipo (14.1a): el token de 8 horas, correo inexistente igual a contraseña incorrecta, el bloqueo de 5 intentos y 15 minutos, el token y la llave en `/admin`, que el token del equipo y los de la app no se mezclan, que `/pagos/liberar` solo acepta la llave, y el script de integrantes. |
+| `test_cors.py` | CORS del panel (14.2a): cómo se lee `PANEL_ORIGENES` (diagonal final, rutas, `*`, `http://`), que el origen escrito reciba permiso y cualquier otro no, sin credenciales, solo `GET`/`POST`/`OPTIONS`, y que `main.py` lo active. |
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
@@ -164,6 +165,7 @@ cada entorno**.
 | `GEMINI_MODEL` | `gemini-flash-latest` | Nombre exacto del modelo de Gemini (uno Flash o Flash-Lite marcado como gratuito en AI Studio). |
 | `AUTOAPROBAR_PUBLICACIONES` | `false` | Con `true`, las publicaciones nuevas se aprueban solas (útil para demostraciones). Con `false` quedan "en revisión". |
 | `ADMIN_API_KEY` | vacío | Llave del equipo (mínimo 32 caracteres) para `curl` y tareas programadas en las rutas `/admin/...` (el panel web usa mejor [el inicio de sesión del equipo](#inicio-de-sesión-del-equipo-issue-141a)) y para `POST /pagos/liberar` (el pago a las vendedoras, que solo acepta la llave). Sin ella, o si es más corta, la llave queda apagada (503) pero el token del panel sigue funcionando. Va solo en Render, en los secretos de GitHub (para la tarea programada) y en el gestor de contraseñas. |
+| `PANEL_ORIGENES` | vacío | Direcciones (orígenes, sin ruta) desde las que el panel de administración puede llamar al servidor, separadas por comas; por ejemplo `https://kyevegz.github.io,http://127.0.0.1:5500`. Ver [Permitir al panel llamar al servidor](#permitir-al-panel-llamar-al-servidor-panel_origenes-issue-142a). |
 | `MODO_DEMO` | `false` | Con `true` se activan los atajos `/demo/...` para simular ventas y validación de retos. **Apágalo en producción.** |
 | `PAGOS_MODO` | `prueba` | Modo de los pagos con Stripe. Por ahora solo existe `prueba`; con cualquier otro valor los pagos quedan apagados. |
 | `STRIPE_SECRET_KEY` | vacío | Clave **secreta** de prueba de Stripe (empieza con `sk_test_`). Va solo en `.env` y en Render. Con otra clave los pagos no arrancan. |
@@ -290,6 +292,24 @@ curl -H "Authorization: Bearer EL_TOKEN" https://crisalidabackend.onrender.com/a
 | Token vencido, falso, de la app, o de alguien desactivado o que cambió su contraseña | `401` en las rutas `/admin`. |
 
 Nota: como el bloqueo es por correo, alguien que conozca el correo de una integrante podría bloquearla 15 minutos a propósito; a cambio, nadie puede adivinar su contraseña a fuerza de intentos.
+
+#### Permitir al panel llamar al servidor: `PANEL_ORIGENES` (issue 14.2a)
+
+El panel es una página que vive en otra dirección (por ejemplo `https://kyevegz.github.io/crisalidaPanel/`). Los navegadores bloquean que una página lea respuestas de otro dominio, salvo que el servidor diga que ese «origen» está permitido (CORS). **La app de Android no necesita nada de esto.**
+
+| Variable | Valor por defecto | Qué hace |
+|---|---|---|
+| `PANEL_ORIGENES` | vacío | Orígenes permitidos, separados por comas. Vacía: nadie, como siempre. |
+
+Un origen es **solo** `esquema://dominio[:puerto]`, **sin ruta y sin diagonal final**. El de GitHub Pages es `https://kyevegz.github.io` aunque el sitio esté en `https://kyevegz.github.io/crisalidaPanel/`. Para probar el panel en tu computadora con Live Server agrega también `http://127.0.0.1:5500`:
+
+```
+PANEL_ORIGENES=https://kyevegz.github.io,http://127.0.0.1:5500
+```
+
+Reglas: nunca `*`; `http://` solo para `localhost` o `127.0.0.1` (lo demás debe ser `https://`); lo que esté mal escrito (por ejemplo con ruta) **se ignora y queda un aviso en el registro** del servidor, sin tumbarlo. Solo se permiten `GET`, `POST` y `OPTIONS`, los encabezados `Authorization` y `Content-Type`, y **no** cookies ni credenciales de navegador: el panel manda su token en `Authorization`, nunca la llave `X-Admin-Key`. El panel puede leer `Retry-After` (cuánto falta cuando el inicio de sesión responde 429).
+
+**Dónde se configura:** en Render → tu servicio → *Environment* → *Add Environment Variable* → `PANEL_ORIGENES` (y en tu `.env` si lo corres en tu computadora). Render reinicia el servicio al guardar.
 
 #### Cuentas de vendedoras (Stripe Connect)
 
@@ -527,6 +547,7 @@ El servidor guarda **solo el número** de versión; el **texto** del aviso vive 
 | `admin.py` | Revisión del equipo: aprobar o rechazar retos y publicaciones (ver «Administración»). |
 | `sesion_equipo.py` | Inicio de sesión del equipo para el panel (14.1a): `POST /admin/sesion`, el bloqueo por intentos y la validación del token en `/admin`. |
 | `crear_integrante.py` | Script para crear integrantes del equipo, cambiarles la contraseña o desactivarlas (ver «Inicio de sesión del equipo»). |
+| `cors.py` | Lee `PANEL_ORIGENES` y activa el permiso CORS para el panel de administración (14.2a). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
