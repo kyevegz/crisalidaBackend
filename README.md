@@ -100,11 +100,11 @@ Algunas variantes útiles:
 | `test_sesion_equipo.py`, `test_crear_integrante.py` | Inicio de sesión del equipo (14.1a): el token de 8 horas, correo inexistente igual a contraseña incorrecta, el bloqueo de 5 intentos y 15 minutos, el token y la llave en `/admin`, que el token del equipo y los de la app no se mezclan, que `/pagos/liberar` solo acepta la llave, y el script de integrantes. |
 | `test_cors.py` | CORS del panel (14.2a): cómo se lee `PANEL_ORIGENES` (diagonal final, rutas, `*`, `http://`), que el origen escrito reciba permiso y cualquier otro no, sin credenciales, solo `GET`/`POST`/`OPTIONS`, y que `main.py` lo active. |
 | `test_admin_resumen.py` | Panel (14.3a): `GET /admin/retos/{id}/imagen` (cualquier estado, sin foto, inexistente), el aviso de foto en los pendientes, `GET /admin/resumen` (los cuatro números y qué cuenta cada uno) y quién puede entrar (llave, token del equipo, no una usuaria). |
-| `test_admin_reportes.py` | Reportes del equipo (14.4a): quién puede entrar, la lista (estados, orden, paginación), el detalle de publicación, reto y usuaria (como está ahora, fotos, lo borrado, solo seudónimos), y las tres acciones (nota opcional, 409 si ya está cerrado, 404, que solo se escriba en `reportes`). |
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
 | `test_liberacion.py` | El pago a la vendedora (13.9) con fechas simuladas: antes y después del plazo, reembolso en curso, vendedora sin verificar, nueva y con historial, que no se pague dos veces y la ruta protegida. |
+| `test_ventas.py` | Ruta de ventas de la vendedora (15.1a): permisos (sin sesión 401, compradora y camuflaje 403), cada estado de pedido en su grupo (y que ningún estado de la base se quede sin grupo), solo las ventas propias, nada de la compradora, reembolsos (en curso, hecho, rechazado), orden, `limite`/`desde` y que solo lee. |
 | `test_reembolsos.py` | Reembolsos (13.10a): la solicitud (plazos, OXXO, repetida), la aprobación de cada caso (arrepentimiento, falla de la vendedora, dinero ya transferido, sin saldo), reintentos y la ruta protegida del equipo. |
 | `test_retos_pagados.py` | Retos con recompensa (13.13a): cobro al validar con la comisión a cargo de quien publicó, validación al confirmarse el pago, pago fallido, rechazo, OXXO, reintentos, avisos después del commit, pago a quien hizo el reto y reembolso. |
 | `test_flujo_completo.py` | **El recorrido completo (13.14a):** compra, aviso de pago, retención, transferencia a la vendedora y reembolso (arrepentimiento y falla de la vendedora), con tarjeta, OXXO y transferencia, todo en una sola base falsa y un solo Stripe falso, y una guardia que hace fallar cualquier intento de llamar al Stripe real. |
@@ -244,32 +244,6 @@ Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Se entr
 | `reportes` | Reportes **sin atender**: los que siguen en estado `nuevo`. Los que alguien marque `en_revision`, `resuelto` o `descartado` dejan de contar. |
 
 Un reto reportado cuenta en `retos` (porque está en revisión) y su reporte cuenta en `reportes`: son dos pendientes distintos.
-
-**Reportes (14.4a).** Los reportes los crea la app y llegan por correo (`reportes.py`, sin cambios); desde aquí el equipo los ve y los cierra. Solo muestran **seudónimos**: nunca correo, nombre real, ubicación ni punto de entrega.
-
-| Ruta | Qué hace |
-|---|---|
-| `GET /admin/reportes` | Lista. Por omisión los **abiertos** (`nuevo` y `en_revision`), con los de prioridad `alta` primero y luego los más viejos. `?estado=` acepta `abiertos`, `nuevo`, `en_revision`, `resuelto`, `descartado` o `todos`; `&limite=` (1 a 200, por omisión 50) y `&desde=` paginan. Los `resuelto` y `descartado` salen con lo último que se cerró arriba. Responde `{"reportes": [...], "total", "limite", "desde"}`. |
-| `GET /admin/reportes/{id}` | El reporte completo: motivo, `detalle`, prioridad, estado, `bloqueo_solicitado`, `nota_equipo`, seudónimos de quien reportó y de quien fue reportada, cuántos `otros_reportes_de_lo_mismo` hay, y `reportado` (abajo). |
-| `POST /admin/reportes/{id}/en-revision` | «Alguien lo está viendo». Se puede repetir para ir actualizando la nota. |
-| `POST /admin/reportes/{id}/resolver` | Se atendió. Guarda `cerrado_en`. |
-| `POST /admin/reportes/{id}/descartar` | No procede. Guarda `cerrado_en`. |
-
-Las tres acciones aceptan un cuerpo opcional `{"nota": "..."}` (hasta 500 caracteres; sin nota se conserva la que ya había) y responden `{"id", "estado", "nota_equipo", "cerrado_en"}`. Solo cambian un reporte **abierto**: uno ya resuelto o descartado responde `409`, y si dos personas lo cierran a la vez, una gana y la otra recibe `409`. Un id inexistente es `404`. Cerrar un reporte **no** cambia lo reportado ni suspende ni bloquea cuentas (eso queda para una fase posterior).
-
-`reportado` muestra lo reportado **como está ahora**, no como estaba al reportarlo (el título de entonces sigue en `objetivo_titulo`, por si lo cambiaron):
-
-| `tipo` | Qué trae |
-|---|---|
-| `publicacion` | `existe`, `id`, `clase` (producto o servicio), `titulo`, `descripcion`, `precio`, `estado` (`en_revision`, `activo`, `pausado` o `rechazado`), `imagenes` y `fotos_disponibles`. |
-| `reto` | `existe`, `id`, `titulo`, `descripcion`, `compensacion`, `estado` (`en_revision`, `abierto`, `rechazado`...), `imagenes` y `fotos_disponibles`. |
-| `usuaria` | `existe` (la cuenta), `seudonimo` y `publicacion_de_referencia`: la publicación suya con la que la app la identificó, con el mismo contenido que arriba. |
-
-Si lo reportado ya se eliminó, trae `"existe": false` y un `mensaje` que lo explica; el panel debe mostrar ese mensaje y no un error.
-
-**Fotos del reporte.** `imagenes` es una lista de rutas: las de **publicaciones** son `/imagenes/{id}` (públicas, se cargan directo con `<img>`) y la de un **reto** es `/admin/retos/{id}/imagen` (pide el token: el panel la descarga con `fetch`). Si `fotos_disponibles` es `false`, la dueña pasó a compradora y esas fotos **no se sirven** aunque la lista traiga rutas: el panel debe decir «la foto no está disponible porque su dueña ya no vende», no que se perdió.
-
-Antes de usarlo, corre `sql/migraciones/027_reportes_del_equipo.sql` en Neon (agrega `nota_equipo` y `cerrado_en`; se puede repetir sin problema).
 
 Ejemplo:
 
@@ -427,6 +401,34 @@ Cuando la compradora paga, el dinero queda en la cuenta de Crisálida. Una **tar
 - **Configuración (una vez).** 1) Correr `sql/migraciones/023_liberacion_de_pagos.sql` en Neon. 2) Que `ADMIN_API_KEY` esté en Render. 3) En GitHub → *Settings → Secrets and variables → Actions* crear `CRISALIDA_URL` (p. ej. `https://crisalidabackend.onrender.com`, con `https://` y sin diagonal final) y `ADMIN_API_KEY` (la misma llave de Render). Mientras falten, la tarea avisa en su registro y no hace nada.
 - **Para probarlo en modo de prueba.** Con una tarjeta normal (`4242…`) el dinero tarda ~2 días en estar disponible en el saldo de prueba; usa la tarjeta `4000 0000 0000 0077` para que quede disponible al instante. Una vendedora **nueva** espera 2 días: para no esperar, en Neon pon `UPDATE pagos SET retenido_hasta = now() WHERE id = '<el pago>';` y corre la tarea. La vendedora debe tener su cuenta de prueba verificada (13.5).
 
+#### Ventas de la vendedora (`GET /pagos/ventas`, issue 15.1a)
+
+Es lo que usa la pestaña «Mis ventas» de la app (15.6b). Solo la llama una **vendedora con sesión normal**: sin sesión responde `401`; una compradora o una sesión en camuflaje, `403`. Solo lee (no llama a Stripe ni escribe), así que **no necesita que los pagos estén encendidos** y no responde `503`. No requiere migración.
+
+Parámetros: `grupo` (uno de los de abajo; sin él salen todas), `limite` (1 a 100, 30 por omisión) y `desde` (cuántas saltar, 0 por omisión). Si faltan ventas por mostrar, `hay_mas` es `true`: se piden con `desde = desde + limite`. Las ventas van de la más reciente a la más vieja. El `resumen` cuenta **todas** sus ventas, aunque se pida un solo `grupo`.
+
+| Grupo | Estado del pedido | Significa |
+|---|---|---|
+| `por_pagar` | `pendiente` | La compradora todavía no paga. |
+| `en_curso` | `entregado` (y el antiguo `en_custodia`) | Ya pagó; el dinero está retenido y aún no llega a la vendedora. |
+| `concluidas` | `completado` | El pago ya se le transfirió. |
+| `reembolsadas` | `reembolsado` | Se devolvió el dinero a la compradora. |
+| `sin_efecto` | `cancelado`, `vencido`, `fallido` | El pago nunca se completó. |
+
+```json
+{"resumen": {"por_pagar": 0, "en_curso": 1, "concluidas": 4, "reembolsadas": 0, "sin_efecto": 1, "total": 6},
+ "ventas": [{"pedido_id": "…", "tipo": "publicacion", "publicacion": "Pulsera de chaquira", "grupo": "en_curso",
+             "estado": "entregado", "precio_centavos": 25000, "comision_centavos": 2000, "fecha": "2026-11-02T15:00:00+00:00",
+             "pagado_en": "2026-11-02T15:00:00+00:00", "retenido_hasta": "2026-11-04T15:00:00+00:00", "liberado_en": null,
+             "reembolso": null}],
+ "hay_mas": false}
+```
+
+- `tipo` es `publicacion` o `reto`. `fecha` es cuándo se pagó o, si aún no, cuándo se creó el pedido. `retenido_hasta` solo sale en `en_curso`.
+- `reembolso` es `null` si nunca hubo solicitud; si la hubo trae `estado` (`solicitado`, `aprobado`, `rechazado`, `reembolsado`), `en_curso`, `causa` (solo cuando ya se reembolsó) y las fechas `solicitado_en` y `resuelto_en`.
+- Cuando un pedido tiene varios pagos o solicitudes, se muestra el más reciente.
+- **Privacidad:** no trae nada de la compradora (ni nombre, ni seudónimo, ni correo, ni lo que escribió al pedir el reembolso) ni datos de Stripe.
+
 #### Reembolsos (13.10a)
 
 La compradora pide el reembolso desde su pedido y **una administradora lo aprueba o lo rechaza** (rutas `/admin`, con `x-admin-key` como las demás). Reglas: [reglas-de-pagos.md](https://github.com/kyevegz/crisalida/blob/master/docs/reglas-de-pagos.md). El código está en `reembolsos.py`.
@@ -437,6 +439,7 @@ La compradora pide el reembolso desde su pedido y **una administradora lo aprueb
 | `GET /pagos/compras/{pedido_id}/reembolso` | Compradora | Si puede pedir (`puede_solicitar`, `motivo_no`), hasta cuándo (`arrepentimiento_hasta`, `falta_de_entrega_hasta`) y cómo va su solicitud (`solicitud`). Es lo que usa la app (13.10b). |
 | `GET /pagos/compras` | Compradora | «Mis compras» (13.10b): sus pedidos ya pagados (no salen los pendientes, vencidos ni cancelados), el más reciente primero (`limite`, 50 por omisión), cada uno con `publicacion`, `vendedora`, montos, `metodo` y lo mismo que el detalle del reembolso (`puede_solicitar`, `motivo_no`, `motivos_vigentes`, plazos y `solicitud`). Va **antes** que la app para que «Mis compras» funcione. |
 | `GET /pagos/ventas/reembolsos` | Vendedora | Sus ventas con un reembolso en curso (`solicitado` o `aprobado`) o hecho en los últimos 30 días, con `estado`, `en_curso`, el precio y, si ya se hizo, `causa` y `descuento_centavos`. Nada de la compradora ni de lo que escribió. La app lo muestra como la tarjeta «Reembolsos» del Perfil. |
+| `GET /pagos/ventas` | Vendedora | Todas sus ventas con el resumen por grupo. Ver [Ventas de la vendedora](#ventas-de-la-vendedora-get-pagosventas-issue-151a). |
 | `GET /admin/reembolsos` | Equipo | Lista (`?estado=abiertas` por omisión; también `solicitado`, `aprobado`, `rechazado`, `reembolsado`, `todas`; `limite`, `desde`). Trae seudónimos, publicación, montos, método, si ya se transfirió y si todavía se puede aprobar como arrepentimiento. Nunca correos ni datos bancarios. |
 | `POST /admin/reembolsos/{id}/aprobar` | Equipo | `{"causa": "arrepentimiento" \| "falla_vendedora"}`. Hace el reembolso. |
 | `POST /admin/reembolsos/{id}/rechazar` | Equipo | `{"motivo": "5 a 300 letras"}`. Se le avisa a la compradora y el pago vuelve a poder transferirse. |
@@ -594,7 +597,6 @@ El servidor guarda **solo el número** de versión; el **texto** del aviso vive 
 | `crear_integrante.py` | Script para crear integrantes del equipo, cambiarles la contraseña o desactivarlas (ver «Inicio de sesión del equipo»). |
 | `cors.py` | Lee `PANEL_ORIGENES` y activa el permiso CORS para el panel de administración (14.2a). |
 | `resumen.py` | `GET /admin/resumen`: cuántos pendientes hay en cada sección del panel (14.3a). |
-| `admin_reportes.py` | El equipo ve y cierra los reportes: lista, detalle con lo reportado y sus fotos, en revisión / resolver / descartar (14.4a). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
