@@ -100,6 +100,7 @@ Algunas variantes útiles:
 | `test_sesion_equipo.py`, `test_crear_integrante.py` | Inicio de sesión del equipo (14.1a): el token de 8 horas, correo inexistente igual a contraseña incorrecta, el bloqueo de 5 intentos y 15 minutos, el token y la llave en `/admin`, que el token del equipo y los de la app no se mezclan, que `/pagos/liberar` solo acepta la llave, y el script de integrantes. |
 | `test_cors.py` | CORS del panel (14.2a): cómo se lee `PANEL_ORIGENES` (diagonal final, rutas, `*`, `http://`), que el origen escrito reciba permiso y cualquier otro no, sin credenciales, solo `GET`/`POST`/`OPTIONS`, y que `main.py` lo active. |
 | `test_admin_resumen.py` | Panel (14.3a): `GET /admin/retos/{id}/imagen` (cualquier estado, sin foto, inexistente), el aviso de foto en los pendientes, `GET /admin/resumen` (los cuatro números y qué cuenta cada uno) y quién puede entrar (llave, token del equipo, no una usuaria). |
+| `test_admin_reportes.py` | Reportes del equipo (14.4a): quién puede entrar, la lista (estados, orden, paginación), el detalle de publicación, reto y usuaria (como está ahora, fotos, lo borrado, solo seudónimos), y las tres acciones (nota opcional, 409 si ya está cerrado, 404, que solo se escriba en `reportes`). |
 | `test_calculo_pagos.py` | La comisión del 8 %, la regla de redondeo y los límites de $10 y $10,000 de los métodos de pago. |
 | `test_desglose_endpoint.py` | `GET /pagos/desglose/...`: el desglose, los métodos según el total, 404, 503 y 401. |
 | `test_webhook_stripe.py` | El webhook de Stripe: firma válida, inválida o vieja, evento repetido, errores que se reintentan y que no se filtran secretos. Firma los avisos en la propia prueba. |
@@ -243,6 +244,32 @@ Las rutas `/admin/...` sirven para revisar lo que publican las usuarias. Se entr
 | `reportes` | Reportes **sin atender**: los que siguen en estado `nuevo`. Los que alguien marque `en_revision`, `resuelto` o `descartado` dejan de contar. |
 
 Un reto reportado cuenta en `retos` (porque está en revisión) y su reporte cuenta en `reportes`: son dos pendientes distintos.
+
+**Reportes (14.4a).** Los reportes los crea la app y llegan por correo (`reportes.py`, sin cambios); desde aquí el equipo los ve y los cierra. Solo muestran **seudónimos**: nunca correo, nombre real, ubicación ni punto de entrega.
+
+| Ruta | Qué hace |
+|---|---|
+| `GET /admin/reportes` | Lista. Por omisión los **abiertos** (`nuevo` y `en_revision`), con los de prioridad `alta` primero y luego los más viejos. `?estado=` acepta `abiertos`, `nuevo`, `en_revision`, `resuelto`, `descartado` o `todos`; `&limite=` (1 a 200, por omisión 50) y `&desde=` paginan. Los `resuelto` y `descartado` salen con lo último que se cerró arriba. Responde `{"reportes": [...], "total", "limite", "desde"}`. |
+| `GET /admin/reportes/{id}` | El reporte completo: motivo, `detalle`, prioridad, estado, `bloqueo_solicitado`, `nota_equipo`, seudónimos de quien reportó y de quien fue reportada, cuántos `otros_reportes_de_lo_mismo` hay, y `reportado` (abajo). |
+| `POST /admin/reportes/{id}/en-revision` | «Alguien lo está viendo». Se puede repetir para ir actualizando la nota. |
+| `POST /admin/reportes/{id}/resolver` | Se atendió. Guarda `cerrado_en`. |
+| `POST /admin/reportes/{id}/descartar` | No procede. Guarda `cerrado_en`. |
+
+Las tres acciones aceptan un cuerpo opcional `{"nota": "..."}` (hasta 500 caracteres; sin nota se conserva la que ya había) y responden `{"id", "estado", "nota_equipo", "cerrado_en"}`. Solo cambian un reporte **abierto**: uno ya resuelto o descartado responde `409`, y si dos personas lo cierran a la vez, una gana y la otra recibe `409`. Un id inexistente es `404`. Cerrar un reporte **no** cambia lo reportado ni suspende ni bloquea cuentas (eso queda para una fase posterior).
+
+`reportado` muestra lo reportado **como está ahora**, no como estaba al reportarlo (el título de entonces sigue en `objetivo_titulo`, por si lo cambiaron):
+
+| `tipo` | Qué trae |
+|---|---|
+| `publicacion` | `existe`, `id`, `clase` (producto o servicio), `titulo`, `descripcion`, `precio`, `estado` (`en_revision`, `activo`, `pausado` o `rechazado`), `imagenes` y `fotos_disponibles`. |
+| `reto` | `existe`, `id`, `titulo`, `descripcion`, `compensacion`, `estado` (`en_revision`, `abierto`, `rechazado`...), `imagenes` y `fotos_disponibles`. |
+| `usuaria` | `existe` (la cuenta), `seudonimo` y `publicacion_de_referencia`: la publicación suya con la que la app la identificó, con el mismo contenido que arriba. |
+
+Si lo reportado ya se eliminó, trae `"existe": false` y un `mensaje` que lo explica; el panel debe mostrar ese mensaje y no un error.
+
+**Fotos del reporte.** `imagenes` es una lista de rutas: las de **publicaciones** son `/imagenes/{id}` (públicas, se cargan directo con `<img>`) y la de un **reto** es `/admin/retos/{id}/imagen` (pide el token: el panel la descarga con `fetch`). Si `fotos_disponibles` es `false`, la dueña pasó a compradora y esas fotos **no se sirven** aunque la lista traiga rutas: el panel debe decir «la foto no está disponible porque su dueña ya no vende», no que se perdió.
+
+Antes de usarlo, corre `sql/migraciones/027_reportes_del_equipo.sql` en Neon (agrega `nota_equipo` y `cerrado_en`; se puede repetir sin problema).
 
 Ejemplo:
 
@@ -567,6 +594,7 @@ El servidor guarda **solo el número** de versión; el **texto** del aviso vive 
 | `crear_integrante.py` | Script para crear integrantes del equipo, cambiarles la contraseña o desactivarlas (ver «Inicio de sesión del equipo»). |
 | `cors.py` | Lee `PANEL_ORIGENES` y activa el permiso CORS para el panel de administración (14.2a). |
 | `resumen.py` | `GET /admin/resumen`: cuántos pendientes hay en cada sección del panel (14.3a). |
+| `admin_reportes.py` | El equipo ve y cierra los reportes: lista, detalle con lo reportado y sus fotos, en revisión / resolver / descartar (14.4a). |
 | `demo.py` | Atajos de demostración (solo con `MODO_DEMO=true`). |
 | `tests/` | Pruebas automáticas (ver «Correr las pruebas»). |
 | `sql/` | Scripts de la base de datos. |
