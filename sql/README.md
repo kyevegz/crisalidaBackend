@@ -44,6 +44,7 @@ Córrelas en este orden, completas, en el editor SQL de Neon (o con `psql`):
 | 024 | `024_reembolsos.sql` | Tabla `reembolsos` (la solicitud de la compradora y su resolución) y tabla `descuentos_vendedora` (lo que una vendedora debe por un reembolso y se descuenta de sus siguientes pagos). **Correr antes de desplegar** (se puede repetir sin problema) |
 | 025 | `025_entregas_de_retos.sql` | Tabla `reto_entregas` (el texto y/o archivo que la vendedora entrega en un reto; una fila por intento, el archivo guardado en la base, sin URL pública) y un disparador que impide pasar una aceptación a `entregado` sin una entrega. **Correr antes de desplegar** (se puede repetir sin problema; no cambia las entregas que ya existían) |
 | 026 | `026_equipo_del_panel.sql` | Tablas `equipo` (las integrantes que entran al panel de administración: correo único en minúsculas, nombre, contraseña solo como hash bcrypt, activo y versión de sesión) y `equipo_intentos` (intentos fallidos de inicio de sesión por correo, para el bloqueo de 15 minutos). Las integrantes se crean con `python crear_integrante.py`. **Correr antes de desplegar** (se puede repetir sin problema; no toca ninguna tabla existente) |
+| 027 | `027_reportes_del_equipo.sql` | Agrega a `reportes` la `nota_equipo` (lo que anota el equipo al revisar o cerrar) y `cerrado_en` (cuándo se resolvió o descartó; queda vacío en los reportes que se cerraron a mano antes). No toca datos existentes. **Correr antes de desplegar** (se puede repetir sin problema) |
 
 ### Estados de pedidos y pagos (020)
 
