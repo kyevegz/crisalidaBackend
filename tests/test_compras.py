@@ -21,6 +21,7 @@ import dependencias
 import liberacion
 import pagos
 import reembolsos
+import ventas
 import webhook_stripe
 
 SECRETA = "sk_" + "test_" + "a" * 24
@@ -280,6 +281,33 @@ class CursorFalso:
                                        "causa": r["causa"], "descuento_centavos": r["descuento_centavos"],
                                        "solicitado_en": r["solicitado_en"], "resuelto_en": r["resuelto_en"],
                                        "precio_centavos": pa["precio_centavos"]})
+        elif sql == norm(ventas.SQL_CONTEO_VENTAS):
+            cuenta = {}
+            for pe in t["pedidos"].values():
+                if pe["vendedora_id"] == params[0]:
+                    cuenta[pe["estado"]] = cuenta.get(pe["estado"], 0) + 1
+            self.filas = [{"estado": e, "total": n} for e, n in cuenta.items()]
+        elif sql == norm(ventas.SQL_VENTAS):
+            # el pago y el reembolso MÁS RECIENTES de cada pedido (como los LATERAL de la consulta real)
+            vendedora, estados, limite, desde = params
+            filas = []
+            for pe in t["pedidos"].values():
+                if pe["vendedora_id"] != vendedora or pe["estado"] not in estados:
+                    continue
+                pagos_del_pedido = [p for p in t["pagos"].values() if p["pedido_id"] == pe["id"]]
+                pa = max(pagos_del_pedido, key=lambda p: p.get("creado_en") or 0, default={})
+                reembolsos_del_pedido = [r for r in t["reembolsos"].values() if r["pedido_id"] == pe["id"]]
+                re = max(reembolsos_del_pedido, key=lambda r: r["solicitado_en"], default={})
+                filas.append({
+                    "pedido_id": pe["id"], "estado": pe["estado"], "creado_en": pe.get("creado_en"),
+                    "es_reto": pe.get("reto_id") is not None, "publicacion": pe.get("titulo", "Pulsera de chaquira"),
+                    "precio_centavos": pa.get("precio_centavos"), "comision_centavos": pa.get("comision_centavos"),
+                    "pagado_en": pa.get("pagado_en"), "retenido_hasta": pa.get("retenido_hasta"),
+                    "liberado_en": pa.get("liberado_en"),
+                    "reembolso_estado": re.get("estado"), "reembolso_causa": re.get("causa"),
+                    "reembolso_solicitado_en": re.get("solicitado_en"), "reembolso_resuelto_en": re.get("resuelto_en")})
+            filas.sort(key=lambda f: f["pagado_en"] or f["creado_en"], reverse=True)
+            self.filas = filas[desde:desde + limite]
         elif sql == norm(reembolsos.SQL_REEMBOLSO_A_RESOLVER):
             r = t["reembolsos"].get(params[0])
             if r:
