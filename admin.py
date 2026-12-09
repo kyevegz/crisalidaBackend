@@ -17,7 +17,7 @@ Qué se puede hacer
 - POST /admin/retos/{id}/rechazar     pasa a 'rechazado' con un motivo (se le muestra a la publicadora).
 - GET  /admin/retos/{id}/imagen       la foto de referencia de CUALQUIER reto, en el estado que esté (14.3a). Como el
                                       panel manda su token en un encabezado, la carga con fetch y la muestra como blob.
-  (El número de cosas pendientes en cada sección: GET /admin/resumen, en resumen.py.)
+  (El número de cosas pendientes en cada sección: GET /admin/resumen, en resumen.py. Los reportes: admin_reportes.py.)
 
 Solo se puede revisar un reto que esté 'en_revision' (si no, 409). Los reportes del reto se marcan como
 descartados (si se aprobó) o resueltos (si se rechazó). La publicadora recibe el resultado por correo y lo ve en
