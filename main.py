@@ -16,7 +16,6 @@ from radar import (
     router as radar_router,
 )
 from admin import router as admin_router
-from admin_reportes import router as admin_reportes_router
 from cors import instalar_cors
 from resumen import router as resumen_router
 from sesion_equipo import router as sesion_equipo_router
@@ -32,6 +31,7 @@ import cuentas_stripe
 import liberacion
 import pagos
 import reembolsos
+import ventas
 import webhook_stripe
 from progreso import router as progreso_router
 from publicaciones import router as publicaciones_router
@@ -71,9 +71,9 @@ app.include_router(cuenta_router)          # /cuenta/estado, /cuenta/suspender, 
 app.include_router(cambio_rol_router)      # /cuenta/rol
 app.include_router(sesion_equipo_router)   # POST /admin/sesion (el equipo inicia sesión con correo y contraseña)
 app.include_router(resumen_router)         # GET /admin/resumen (cuántos pendientes hay en cada sección del panel, 14.3a)
-app.include_router(admin_reportes_router)  # /admin/reportes (el equipo revisa y cierra los reportes, 14.4a)
 app.include_router(admin_router)           # /admin/retos/... (solo el equipo: token de /admin/sesion o X-Admin-Key)
 app.include_router(pagos.router)           # /pagos/config (Stripe, solo modo de prueba)
+app.include_router(ventas.router)           # GET /pagos/ventas (ventas de la vendedora, 15.1a)
 app.include_router(webhook_stripe.router)  # POST /pagos/webhook (avisos de Stripe, con firma)
 app.include_router(compras.router)         # POST /pagos/compras (compra con tarjeta)
 app.include_router(cuentas_stripe.router)  # /pagos/cuenta (cuentas de vendedoras en Stripe Connect)
